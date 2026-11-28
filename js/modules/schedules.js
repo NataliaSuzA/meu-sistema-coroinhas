@@ -21,6 +21,7 @@ import {
   closeModal,
   doesMemberBelongToPastoral,
   escapeHtml,
+  exportToCSV,
   findConflictsForMember,
   formatDateBR,
   formatDateTimeBR,
@@ -48,7 +49,6 @@ import {
 } from '../utils/helpers.js';
 
 let activeTab = 'my_dates';
-let selectedCoordinatorFilter = 'all';
 let subControlPeriodFilter = 'all';
 let subControlPastoralFilter = 'all';
 let onlyOpenVacanciesFilter = false;
@@ -62,13 +62,16 @@ function isCoordinatorRole(roleId, roleMap = {}) {
 
 /**
  * Filtra estritamente as posições pertencentes à pastoral selecionada na aba de equipe.
- * Para membros comuns, oculta também posições de Coordenador de Plantão.
+ * Para membros comuns em pastorais regulares, oculta posições legadas de Coordenador de Plantão;
+ * na pastoral oficial "Coordenador", exibe todos os integrantes vinculados normalmente.
  */
-function getStrictPastoralAssignments(sch, pastoralId, { isCoordOrAdmin, roleMap }) {
+function getStrictPastoralAssignments(sch, pastoralId, { isCoordOrAdmin, roleMap, pastoralMap = {} }) {
+  const pLabel = String(pastoralMap[pastoralId]?.shortName || pastoralMap[pastoralId]?.name || '').toLowerCase();
+  const isCoordPastoral = pLabel.includes('coord');
   return (sch.assignments || []).filter((a) => {
     const aPid = a.pastoralId || sch.pastoralId;
     if (aPid !== pastoralId) return false;
-    if (!isCoordOrAdmin && isCoordinatorRole(a.roleId, roleMap)) return false;
+    if (!isCoordOrAdmin && !isCoordPastoral && isCoordinatorRole(a.roleId, roleMap)) return false;
     return true;
   });
 }
@@ -95,7 +98,6 @@ function formatCoordinatorTitle(fullName) {
 
 export function resetSchedulesTab() {
   activeTab = 'my_dates';
-  selectedCoordinatorFilter = 'all';
   subControlPeriodFilter = 'all';
   subControlPastoralFilter = 'all';
   onlyOpenVacanciesFilter = false;
@@ -152,7 +154,6 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
   if (
     activeTab !== 'my_dates' &&
     activeTab !== 'all_managed' &&
-    activeTab !== 'coordinators' &&
     activeTab !== 'substitutions' &&
     !accessiblePastoralSet.has(activeTab)
   ) {
@@ -161,7 +162,7 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
   if (activeTab === 'all_managed' && !generalAdmin) {
     activeTab = 'my_dates';
   }
-  if ((activeTab === 'coordinators' || activeTab === 'substitutions') && !isCoordOrAdmin) {
+  if (activeTab === 'substitutions' && !isCoordOrAdmin) {
     activeTab = 'my_dates';
   }
 
@@ -169,42 +170,15 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
   const dynamicTitle =
     activeTab === 'substitutions'
       ? 'Controle & Histórico de Trocas'
-      : activeTab === 'coordinators'
-        ? 'Escala de Coordenadores (Plantão)'
-        : selectedPastoral
-          ? selectedPastoral.name
-          : 'Visão Geral das Pastorais';
+      : selectedPastoral
+        ? selectedPastoral.name
+        : 'Visão Geral das Pastorais';
   setHeaderContext?.('Escalas', dynamicTitle);
 
   const coordPastoralSet = new Set(coordPastoralIds);
   const scopedSubstitutions = isCoordOrAdmin
     ? dataService.getSubstitutions().filter((s) => generalAdmin || coordPastoralSet.has(s.pastoralId))
     : [];
-
-  const coordSchedulesAll = schedules.filter((sch) =>
-    (sch.assignments || []).some((a) => isCoordinatorRole(a.roleId, roleMap)),
-  );
-
-  // Lista de coordenadores presentes nos plantões para os chips de filtro rápido
-  const coordShiftCounts = new Map();
-  coordSchedulesAll.forEach((sch) => {
-    const seenInMass = new Set();
-    (sch.assignments || []).forEach((a) => {
-      if (!isCoordinatorRole(a.roleId, roleMap)) return;
-      if (seenInMass.has(a.userId)) return;
-      seenInMass.add(a.userId);
-      const name = resolveAssignedMemberName(userMap, a.userId, a.memberId);
-      const prev = coordShiftCounts.get(a.userId) || { userId: a.userId, name, count: 0 };
-      prev.count += 1;
-      coordShiftCounts.set(a.userId, prev);
-    });
-  });
-  const coordinatorFilterList = Array.from(coordShiftCounts.values()).sort((a, b) =>
-    a.name.localeCompare(b.name, 'pt-BR'),
-  );
-  if (selectedCoordinatorFilter !== 'all' && !coordShiftCounts.has(selectedCoordinatorFilter)) {
-    selectedCoordinatorFilter = 'all';
-  }
 
   const tabs = [
     { id: 'my_dates', label: 'Minhas Datas', icon: 'calendar-clock', managed: false },
@@ -215,7 +189,6 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
       color: p.color,
       managed: canCreateEdit && canManagePastoral(user, p.id),
     })),
-    ...(isCoordOrAdmin ? [{ id: 'coordinators', label: 'Coordenadores', icon: 'crown', managed: false }] : []),
     ...(isCoordOrAdmin ? [{ id: 'substitutions', label: '🔄 Controle de Trocas', icon: 'arrow-left-right', managed: false }] : []),
   ];
 
@@ -233,22 +206,14 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
   const isSpecificPastoralTab =
     activeTab !== 'my_dates' &&
     activeTab !== 'all_managed' &&
-    activeTab !== 'coordinators' &&
     activeTab !== 'substitutions';
 
   const filteredByTab = schedules.filter((sch) => {
     if (activeTab === 'all_managed') return true;
-    if (activeTab === 'coordinators') {
-      if (!isCoordOrAdmin) return false;
-      const coordAsgs = (sch.assignments || []).filter((a) => isCoordinatorRole(a.roleId, roleMap));
-      if (coordAsgs.length === 0) return false;
-      if (selectedCoordinatorFilter === 'all') return true;
-      return coordAsgs.some((a) => a.userId === selectedCoordinatorFilter);
-    }
     if (isSpecificPastoralTab) {
       // Nível 1: exibe celebrações com pelo menos 1 posição escalada OU 1 vaga aberta nesta pastoral
       return (
-        getStrictPastoralAssignments(sch, activeTab, { isCoordOrAdmin, roleMap }).length > 0 ||
+        getStrictPastoralAssignments(sch, activeTab, { isCoordOrAdmin, roleMap, pastoralMap }).length > 0 ||
         getStrictPastoralVacancies(sch, activeTab).length > 0
       );
     }
@@ -309,6 +274,16 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
               <i data-lucide="file-spreadsheet" class="w-4 h-4 text-[#B45309]"></i>
               Importar Escala (WhatsApp / CSV)
             </button>
+            ${
+              generalAdmin
+                ? `
+              <button id="btn-export-schedule" type="button"
+                class="btn-export-schedule inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold shadow-xs transition">
+                <span>📤 Exportar Escala</span>
+              </button>
+            `
+                : ''
+            }
             <button id="btn-new-schedule" type="button"
               class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#3E2723] hover:bg-[#5D4037] text-white text-sm font-semibold shadow-sm transition">
               <i data-lucide="plus-circle" class="w-4 h-4 text-amber-400"></i>
@@ -376,7 +351,7 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
       }
 
       <!-- Abas -->
-      <div class="flex items-center gap-2 overflow-x-auto pb-1 custom-scrollbar">
+      <div class="schedules-tabs-bar flex items-center gap-2 overflow-x-auto sm:flex-wrap pb-1 custom-scrollbar">
         ${tabs
           .map((t) => {
             const isActive = activeTab === t.id;
@@ -385,33 +360,31 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
                 ? myAssignmentsCount
                 : t.id === 'all_managed'
                   ? schedules.length
-                  : t.id === 'coordinators'
-                    ? coordSchedulesAll.length
-                    : t.id === 'substitutions'
-                      ? scopedSubstitutions.length
-                      : schedules.filter(
-                          (s) =>
-                            getStrictPastoralAssignments(s, t.id, { isCoordOrAdmin, roleMap }).length > 0 ||
-                            getStrictPastoralVacancies(s, t.id).length > 0,
-                        ).length;
+                  : t.id === 'substitutions'
+                    ? scopedSubstitutions.length
+                    : schedules.filter(
+                        (s) =>
+                          getStrictPastoralAssignments(s, t.id, { isCoordOrAdmin, roleMap, pastoralMap }).length > 0 ||
+                          getStrictPastoralVacancies(s, t.id).length > 0,
+                      ).length;
 
             return `
               <button type="button" data-tab="${t.id}"
                 class="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap border transition ${
                   isActive
                     ? 'bg-[#3E2723] text-white border-[#3E2723] shadow-sm'
-                    : t.id === 'coordinators' || t.id === 'substitutions'
+                    : t.id === 'substitutions'
                       ? 'bg-amber-50/80 text-[#78350F] border-amber-300 hover:bg-amber-100/80'
                       : 'bg-white text-[#5D4037] border-[#E6DACE] hover:border-[#D7C4B2] hover:bg-[#FDFBF7]'
                 }">
                 ${
                   t.color
                     ? `<span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color:${escapeHtml(t.color)};"></span>`
-                    : `<i data-lucide="${t.icon}" class="w-4 h-4 ${isActive ? 'text-amber-400' : t.id === 'coordinators' || t.id === 'substitutions' ? 'text-[#B45309]' : 'text-[#8D6E63]'}"></i>`
+                    : `<i data-lucide="${t.icon}" class="w-4 h-4 ${isActive ? 'text-amber-400' : t.id === 'substitutions' ? 'text-[#B45309]' : 'text-[#8D6E63]'}"></i>`
                 }
                 ${escapeHtml(t.label)}
                 ${
-                  t.id !== 'my_dates' && t.id !== 'all_managed' && t.id !== 'coordinators' && t.id !== 'substitutions' && !generalAdmin
+                  t.id !== 'my_dates' && t.id !== 'all_managed' && t.id !== 'substitutions' && !generalAdmin
                     ? `<span class="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded font-bold ${
                         t.managed
                           ? isActive
@@ -448,42 +421,6 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
             : ''
         }
       </div>
-
-      <!-- Filtro rápido por Coordenador Responsável (apenas na aba Coordenadores para Coordenação) -->
-      ${
-        isCoordOrAdmin && activeTab === 'coordinators' && coordinatorFilterList.length > 0
-          ? `
-        <div class="bg-white rounded-2xl border border-amber-300/80 p-3.5 flex items-center gap-2 flex-wrap shadow-xs">
-          <span class="text-xs font-extrabold uppercase tracking-wider text-[#78350F] flex items-center gap-1.5 mr-1">
-            <i data-lucide="crown" class="w-3.5 h-3.5 text-[#D97706]"></i>
-            Filtrar por Coordenador(a):
-          </span>
-          <button type="button" data-coord-filter="all"
-            class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-              selectedCoordinatorFilter === 'all'
-                ? 'bg-[#3E2723] text-amber-300 border-[#3E2723]'
-                : 'bg-[#FAF6F0] text-[#5D4037] border-[#E6DACE] hover:bg-amber-50'
-            }">
-            Todos (${coordSchedulesAll.length})
-          </button>
-          ${coordinatorFilterList
-            .map(
-              (c) => `
-            <button type="button" data-coord-filter="${c.userId}"
-              class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
-                selectedCoordinatorFilter === c.userId
-                  ? 'bg-[#B45309] text-white border-[#B45309]'
-                  : 'bg-white text-[#3E2723] border-[#E6DACE] hover:border-amber-300 hover:bg-amber-50/60'
-              }">
-              ${escapeHtml(c.name)} (${c.count})
-            </button>
-          `,
-            )
-            .join('')}
-        </div>
-      `
-          : ''
-      }
 
       <div id="schedules-tab-body"></div>
     </div>
@@ -556,13 +493,6 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
     renderSchedules(container, { user, setHeaderContext, permissions, openLiturgyFor, onNotificationsChanged });
   });
 
-  container.querySelectorAll('[data-coord-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      selectedCoordinatorFilter = btn.dataset.coordFilter;
-      renderSchedules(container, { user, setHeaderContext, permissions, openLiturgyFor, onNotificationsChanged });
-    });
-  });
-
   container.querySelector('#btn-new-schedule')?.addEventListener('click', () => {
     const defaultPastoralId = coordPastoralIds.includes(activeTab) ? activeTab : coordPastoralIds[0];
     openScheduleModal(null, { user, defaultPastoralId }, rerender);
@@ -570,6 +500,11 @@ export function renderSchedules(container, { user, setHeaderContext, permissions
 
   container.querySelector('#btn-import-whatsapp')?.addEventListener('click', () => {
     openWhatsAppImportModal({ user }, rerender);
+  });
+
+  container.querySelector('#btn-export-schedule')?.addEventListener('click', () => {
+    if (!generalAdmin) return;
+    openExportScheduleModal({ user });
   });
 
   // Botões de "Assumir / Aceitar Substituição" (tanto no Banner do topo quanto dentro dos cards!)
@@ -640,12 +575,15 @@ function renderScheduleCard(sch, { user, activeTab = '', isSpecificPastoralTab =
   // exibe APENAS os integrantes e funções pertencentes àquela pastoral.
   // Para Membro comum em qualquer aba, oculta também o Plantão de Coordenação.
   const visibleAssignments = isSpecificPastoralTab
-    ? getStrictPastoralAssignments(sch, activeTab, { isCoordOrAdmin, roleMap })
+    ? getStrictPastoralAssignments(sch, activeTab, { isCoordOrAdmin, roleMap, pastoralMap })
     : isCoordOrAdmin
       ? sch.assignments || []
-      : (sch.assignments || []).filter(
-          (a) => !isCoordinatorRole(a.roleId, roleMap) && accessiblePastoralSet.has(a.pastoralId || sch.pastoralId),
-        );
+      : (sch.assignments || []).filter((a) => {
+          const aPid = a.pastoralId || sch.pastoralId;
+          const pLabel = String(pastoralMap[aPid]?.shortName || pastoralMap[aPid]?.name || '').toLowerCase();
+          if (pLabel.includes('coord')) return accessiblePastoralSet.has(aPid);
+          return !isCoordinatorRole(a.roleId, roleMap) && accessiblePastoralSet.has(aPid);
+        });
   const myAssignmentsHere = visibleAssignments.filter((a) => a.userId === user.id);
   const isUserAssigned = myAssignmentsHere.length > 0;
   const canEdit = canCreateEdit && canManageSchedule(user, sch);
@@ -2741,8 +2679,9 @@ function parseWhatsAppScheduleText(
 
       const coordLine = line.match(/^(?:[-•*]\s*)?coord(?:enador[a]?)?\.?\s*:\s*(.+)$/i);
       if (coordLine) {
-        const targetPid = currentEntry.assignments[0]?.pastoralId || coroinhasP?.id || acolitosP?.id;
-        addNamesToEntry(currentEntry, coordLine[1], targetPid, true);
+        const coordPastoral = activePastorals.find((p) => normText(p.shortName || p.name).includes('coord'));
+        const targetPid = coordPastoral?.id || currentEntry.assignments[0]?.pastoralId || coroinhasP?.id || acolitosP?.id;
+        addNamesToEntry(currentEntry, coordLine[1], targetPid, !coordPastoral);
         return;
       }
 
@@ -3543,5 +3482,416 @@ function renderSubstitutionsControlPanel(
   container.querySelector('#sub-ctrl-pastoral-filter')?.addEventListener('change', (e) => {
     subControlPastoralFilter = e.target.value;
     onFilterChanged?.();
+  });
+}
+
+// ============================================================================
+// MÓDULO DE EXPORTAÇÃO DE ESCALA (EXCLUSIVO COORDENAÇÃO GERAL / ADMIN PAROQUIAL)
+// ============================================================================
+
+const SHORT_WEEKDAYS_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+
+function getShortWeekdayPT(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return SHORT_WEEKDAYS_PT[new Date(y, m - 1, d).getDay()] || '';
+}
+
+function getMonthRangeISO(year, monthIndexZeroBased) {
+  const first = `${year}-${String(monthIndexZeroBased + 1).padStart(2, '0')}-01`;
+  const lastDay = new Date(year, monthIndexZeroBased + 1, 0).getDate();
+  const last = `${year}-${String(monthIndexZeroBased + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+  return { start: first, end: last };
+}
+
+function getDefaultExportDateRange(schedules) {
+  const todayISO = getTodayISO();
+  const [ty, tm] = todayISO.split('-').map(Number);
+  const currentMonthPrefix = todayISO.slice(0, 7);
+  if (schedules.some((s) => String(s.date || '').startsWith(currentMonthPrefix))) {
+    return getMonthRangeISO(ty, tm - 1);
+  }
+  const nextUpcoming = schedules.find((s) => s.date >= todayISO);
+  if (nextUpcoming?.date) {
+    const [ny, nm] = nextUpcoming.date.split('-').map(Number);
+    return getMonthRangeISO(ny, nm - 1);
+  }
+  return getMonthRangeISO(ty, tm - 1);
+}
+
+function sortPastoralsForExport(pastorals) {
+  const rank = (p) => {
+    const n = String(p.shortName || p.name || '').toLowerCase();
+    if (n.includes('coroinha')) return 1;
+    if (n.includes('acól') || n.includes('acol')) return 2;
+    if (n.includes('coord')) return 3;
+    return 10;
+  };
+  return pastorals
+    .slice()
+    .sort((a, b) => rank(a) - rank(b) || String(a.shortName || a.name).localeCompare(String(b.shortName || b.name), 'pt-BR'));
+}
+
+function buildExportSchedulePayload({
+  schedules,
+  pastorals,
+  users,
+  roles,
+  startDate,
+  endDate,
+  mode = 'all',
+  selectedPastoralId = '',
+}) {
+  const userMap = Object.fromEntries(users.map((u) => [u.id, u]));
+  const roleMap = Object.fromEntries(roles.map((r) => [r.id, r]));
+  const orderedPastorals = sortPastoralsForExport(pastorals);
+  const officialCoordPastoral = orderedPastorals.find((p) =>
+    String(p.shortName || p.name || '').toLowerCase().includes('coord'),
+  );
+
+  // Filtra por período selecionado
+  const inRange = schedules
+    .filter((s) => {
+      if (startDate && s.date < startDate) return false;
+      if (endDate && s.date > endDate) return false;
+      return true;
+    })
+    .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+
+  const isLegacyCoordAssignment = (a) => {
+    if (officialCoordPastoral && a.pastoralId === officialCoordPastoral.id) return false;
+    return isCoordinatorRole(a.roleId, roleMap);
+  };
+
+  const formatPastoralBucket = (sch, pastoral) => {
+    const pNameLower = String(pastoral.shortName || pastoral.name || '').toLowerCase();
+    const isCor = pNameLower.includes('coroinha');
+    const isAco = pNameLower.includes('acól') || pNameLower.includes('acol');
+    const isCoordPastoral = pNameLower.includes('coord');
+
+    const matchingAsgs = (sch.assignments || []).filter((a) => {
+      if (isCoordPastoral) {
+        return a.pastoralId === pastoral.id || isLegacyCoordAssignment(a);
+      }
+      return (a.pastoralId || sch.pastoralId) === pastoral.id && !isLegacyCoordAssignment(a);
+    });
+
+    const matchingVacs = (sch.vagasAbertas || []).filter(
+      (v) => v && v.pastoralId === pastoral.id && Number(v.quantidade) > 0,
+    );
+
+    const tokens = [];
+    matchingAsgs.forEach((a) => {
+      const name = resolveAssignedMemberName(userMap, a.userId, a.memberId);
+      const roleName = roleMap[a.roleId]?.name || '';
+      const roleLower = roleName.toLowerCase();
+
+      if (isAco) {
+        tokens.push(roleName ? `${name} (${roleName})` : name);
+      } else if (isCor) {
+        const isDefaultAltar = !roleName || roleLower === 'altar';
+        tokens.push(isDefaultAltar ? name : `${name} (${roleName})`);
+      } else if (isCoordPastoral) {
+        tokens.push(name);
+      } else {
+        const redundant = !roleName || roleLower === pNameLower;
+        tokens.push(redundant ? name : `${name} (${roleName})`);
+      }
+    });
+
+    matchingVacs.forEach((v) => {
+      const qty = Math.max(1, parseInt(v.quantidade, 10) || 1);
+      const fn = String(v.funcao || '').trim();
+      if (qty > 1) {
+        tokens.push(fn ? `Vaga em Aberto (${qty}x ${fn})` : `Vaga em Aberto (${qty}x)`);
+      } else {
+        tokens.push(fn ? `Vaga em Aberto (${fn})` : 'Vaga em Aberto');
+      }
+    });
+
+    return tokens.join(', ');
+  };
+
+  const formatLegacyCoordOnly = (sch) => {
+    const legacyCoords = (sch.assignments || []).filter((a) => isLegacyCoordAssignment(a));
+    if (legacyCoords.length === 0) return '';
+    return legacyCoords
+      .map((a) => resolveAssignedMemberName(userMap, a.userId, a.memberId))
+      .join(', ');
+  };
+
+  // Determina quais pastorais entram na exportação
+  const targetPastorals =
+    mode === 'pastoral' && selectedPastoralId
+      ? orderedPastorals.filter((p) => p.id === selectedPastoralId)
+      : orderedPastorals;
+
+  const exportedRecords = [];
+  const usedPastoralIds = new Set();
+  let usedLegacyCoordCol = false;
+
+  inRange.forEach((sch) => {
+    const linesByPastoral = [];
+    const cellMap = {};
+
+    targetPastorals.forEach((p) => {
+      const formatted = formatPastoralBucket(sch, p);
+      if (formatted) {
+        const label = p.shortName || p.name;
+        linesByPastoral.push(`${label}: ${formatted}`);
+        cellMap[p.id] = formatted;
+        usedPastoralIds.add(p.id);
+      }
+    });
+
+    // Se modo "Tudo Junto" e não existe pastoral oficial "Coordenador", ainda inclui plantões legados
+    if (mode === 'all' && !officialCoordPastoral) {
+      const legacyCoordStr = formatLegacyCoordOnly(sch);
+      if (legacyCoordStr) {
+        linesByPastoral.push(`Coordenador: ${legacyCoordStr}`);
+        cellMap.__legacy_coord = legacyCoordStr;
+        usedLegacyCoordCol = true;
+      }
+    }
+
+    if (linesByPastoral.length === 0) return;
+    exportedRecords.push({ schedule: sch, linesByPastoral, cellMap });
+  });
+
+  // Monta o texto no formato oficial do importador (agrupado por data)
+  const blocksByDate = new Map();
+  exportedRecords.forEach((rec) => {
+    const { schedule: sch, linesByPastoral } = rec;
+    if (!blocksByDate.has(sch.date)) {
+      blocksByDate.set(sch.date, []);
+    }
+    const [hh = '00', mm = '00'] = String(sch.time || '00:00').split(':');
+    const timeLabel = `${hh}h${mm}`;
+    const ctLower = String(sch.celebrationType || '').toLowerCase();
+    const isStandardMass =
+      !ctLower || ctLower === 'missa dominical' || ctLower === 'missa semanal';
+    const headerSuffix = isStandardMass
+      ? sch.location || 'Matriz'
+      : `${sch.celebrationType}${sch.location ? ` - ${sch.location}` : ''}`;
+
+    const celebrationBlock = [
+      `🕢 ${timeLabel} - ${headerSuffix}`,
+      ...linesByPastoral,
+    ].join('\n');
+    blocksByDate.get(sch.date).push(celebrationBlock);
+  });
+
+  const textSections = [];
+  blocksByDate.forEach((celBlocks, dateISO) => {
+    const [, mm, dd] = dateISO.split('-');
+    const wd = getShortWeekdayPT(dateISO);
+    textSections.push(`📌 ${dd}/${mm} (${wd})\n${celBlocks.join('\n\n')}`);
+  });
+
+  const formattedText = textSections.join('\n\n');
+
+  // Monta colunas e linhas do CSV compatível com Excel (UTF-8 BOM) e com o Importador
+  const csvPastorals =
+    mode === 'pastoral' && targetPastorals.length > 0
+      ? targetPastorals
+      : orderedPastorals.filter((p) => usedPastoralIds.has(p.id));
+  const csvHeaders = [
+    'Data',
+    'Horário',
+    'Local',
+    'Celebração',
+    ...csvPastorals.map((p) => p.shortName || p.name),
+    ...(usedLegacyCoordCol ? ['Coordenador'] : []),
+  ];
+  const csvRows = exportedRecords.map(({ schedule: sch, cellMap }) => [
+    formatDateBR(sch.date),
+    sch.time || '',
+    sch.location || '',
+    sch.celebrationType || '',
+    ...csvPastorals.map((p) => cellMap[p.id] || ''),
+    ...(usedLegacyCoordCol ? [cellMap.__legacy_coord || ''] : []),
+  ]);
+
+  return {
+    count: exportedRecords.length,
+    text: formattedText,
+    csvHeaders,
+    csvRows,
+  };
+}
+
+function openExportScheduleModal({ user }) {
+  if (!isGeneralAdmin(user)) return;
+
+  const schedules = dataService
+    .getSchedules()
+    .slice()
+    .sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+  const pastorals = sortPastoralsForExport(dataService.getActivePastorals());
+  const users = dataService.getUsers();
+  const roles = dataService.getRoles();
+  const defaultRange = getDefaultExportDateRange(schedules);
+
+  openModal({
+    title: '📤 Exportar Escala (WhatsApp / Planilha CSV)',
+    maxWidth: 'max-w-3xl',
+    bodyHtml: `
+      <div class="space-y-4">
+        <p class="text-xs sm:text-sm text-[#5D4037]">
+          Exporte as celebrações no formato estruturado pronto para enviar no WhatsApp, abrir no Excel (.CSV) ou reimportar no sistema.
+        </p>
+
+        <!-- Filtros de Período e Agrupamento -->
+        <div class="bg-[#FAF6F0] border border-[#E6DACE] rounded-2xl p-4 space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="exp-start-date" class="block text-[11px] font-bold uppercase tracking-wider text-[#5D4037] mb-1">Data Inicial</label>
+              <input id="exp-start-date" type="date" value="${escapeHtml(defaultRange.start)}"
+                class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm font-semibold text-[#3E2723] outline-none focus:border-[#B45309]">
+            </div>
+            <div>
+              <label for="exp-end-date" class="block text-[11px] font-bold uppercase tracking-wider text-[#5D4037] mb-1">Data Final</label>
+              <input id="exp-end-date" type="date" value="${escapeHtml(defaultRange.end)}"
+                class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm font-semibold text-[#3E2723] outline-none focus:border-[#B45309]">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <div>
+              <label for="exp-mode-select" class="block text-[11px] font-bold uppercase tracking-wider text-[#5D4037] mb-1">Agrupamento / Pastoral</label>
+              <select id="exp-mode-select"
+                class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm font-semibold text-[#3E2723] outline-none focus:border-[#B45309]">
+                <option value="all" selected>Tudo Junto (Todas as Pastorais)</option>
+                <option value="pastoral">Por Pastoral Separada</option>
+              </select>
+            </div>
+            <div id="exp-pastoral-wrap" class="hidden">
+              <label for="exp-pastoral-select" class="block text-[11px] font-bold uppercase tracking-wider text-[#5D4037] mb-1">Selecionar Pastoral</label>
+              <select id="exp-pastoral-select"
+                class="w-full px-3 py-2 rounded-xl border border-amber-300 bg-white text-sm font-bold text-[#3E2723] outline-none focus:border-[#B45309]">
+                ${pastorals
+                  .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.shortName || p.name)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pré-visualização em Tempo Real -->
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <label for="exp-preview-text" class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723]">
+              Pré-visualização em Tempo Real
+            </label>
+            <span id="exp-preview-count" class="text-xs font-bold text-[#B45309] bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
+              0 celebrações
+            </span>
+          </div>
+          <textarea id="exp-preview-text" rows="12" readonly
+            class="export-preview-textarea w-full rounded-2xl p-3.5 text-xs sm:text-[13px] outline-none focus:border-[#B45309] custom-scrollbar"></textarea>
+        </div>
+
+        <!-- Rodapé com Ações de Saída -->
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-[#E6DACE]/80">
+          <button type="button" id="exp-close-btn"
+            class="px-4 py-2.5 rounded-xl border border-[#E6DACE] text-sm font-semibold text-[#5D4037] hover:bg-[#FAF6F0] transition">
+            Fechar
+          </button>
+          <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <button type="button" id="exp-copy-btn"
+              class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#3E2723] hover:bg-[#5D4037] text-amber-300 text-xs sm:text-sm font-extrabold shadow-xs transition">
+              📋 Copiar Texto (WhatsApp / Importação)
+            </button>
+            <button type="button" id="exp-csv-btn"
+              class="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-xs sm:text-sm font-extrabold shadow-xs transition">
+              📥 Baixar Planilha (.CSV)
+            </button>
+          </div>
+        </div>
+      </div>
+    `,
+    onMount(bodyEl) {
+      const startInput = bodyEl.querySelector('#exp-start-date');
+      const endInput = bodyEl.querySelector('#exp-end-date');
+      const modeSelect = bodyEl.querySelector('#exp-mode-select');
+      const pastoralWrap = bodyEl.querySelector('#exp-pastoral-wrap');
+      const pastoralSelect = bodyEl.querySelector('#exp-pastoral-select');
+      const previewArea = bodyEl.querySelector('#exp-preview-text');
+      const countBadge = bodyEl.querySelector('#exp-preview-count');
+      const copyBtn = bodyEl.querySelector('#exp-copy-btn');
+      const csvBtn = bodyEl.querySelector('#exp-csv-btn');
+
+      let latestPayload = { count: 0, text: '', csvHeaders: [], csvRows: [] };
+
+      const refreshPreview = () => {
+        const mode = modeSelect.value;
+        pastoralWrap.classList.toggle('hidden', mode !== 'pastoral');
+        latestPayload = buildExportSchedulePayload({
+          schedules,
+          pastorals,
+          users,
+          roles,
+          startDate: startInput.value,
+          endDate: endInput.value,
+          mode,
+          selectedPastoralId: pastoralSelect?.value || '',
+        });
+
+        countBadge.textContent = `${latestPayload.count} ${
+          latestPayload.count === 1 ? 'celebração encontrada' : 'celebrações encontradas'
+        }`;
+        previewArea.value =
+          latestPayload.count > 0
+            ? latestPayload.text
+            : 'Nenhuma celebração encontrada para o período e filtro selecionados.';
+        copyBtn.disabled = latestPayload.count === 0;
+        csvBtn.disabled = latestPayload.count === 0;
+        copyBtn.classList.toggle('opacity-50', latestPayload.count === 0);
+        csvBtn.classList.toggle('opacity-50', latestPayload.count === 0);
+      };
+
+      startInput.addEventListener('change', refreshPreview);
+      endInput.addEventListener('change', refreshPreview);
+      modeSelect.addEventListener('change', refreshPreview);
+      pastoralSelect?.addEventListener('change', refreshPreview);
+
+      bodyEl.querySelector('#exp-close-btn').addEventListener('click', closeModal);
+
+      copyBtn.addEventListener('click', async () => {
+        if (!latestPayload.text) return;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(latestPayload.text);
+          } else {
+            previewArea.focus();
+            previewArea.select();
+            document.execCommand('copy');
+          }
+          showToast('✅ Escala copiada para enviar ou reimportar!');
+        } catch {
+          previewArea.focus();
+          previewArea.select();
+          document.execCommand('copy');
+          showToast('✅ Escala copiada para enviar ou reimportar!');
+        }
+      });
+
+      csvBtn.addEventListener('click', () => {
+        if (latestPayload.count === 0) return;
+        const modeSlug =
+          modeSelect.value === 'pastoral'
+            ? (pastorals.find((p) => p.id === pastoralSelect?.value)?.shortName || 'pastoral')
+                .toLowerCase()
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/[^a-z0-9]+/g, '_')
+            : 'todas_pastorais';
+        const periodSlug = `${startInput.value || 'inicio'}_a_${endInput.value || 'fim'}`;
+        exportToCSV(`escala_${modeSlug}_${periodSlug}.csv`, latestPayload.csvHeaders, latestPayload.csvRows);
+        showToast('📥 Planilha (.CSV) baixada com sucesso!');
+      });
+
+      refreshPreview();
+    },
   });
 }

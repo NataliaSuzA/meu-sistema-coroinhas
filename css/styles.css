@@ -345,3 +345,24 @@ body {
   background-color: #4E342E;
   border-color: #4E342E;
 }
+
+/* Botão e Modal "Exportar Escala" (Exclusivo Coordenação Geral) */
+.btn-export-schedule {
+  background-color: #FFFBEB;
+  color: #78350F;
+  border: 1px solid #F59E0B;
+}
+
+.btn-export-schedule:hover {
+  background-color: #FEF3C7;
+  border-color: #D97706;
+  color: #3E2723;
+}
+
+.export-preview-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  background-color: #FDFBF7;
+  color: #2B1B18;
+  border: 1px solid #D7C4B2;
+  line-height: 1.55;
+}

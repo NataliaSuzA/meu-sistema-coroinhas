@@ -1,8 +1,8 @@
 /**
- * Service Worker v25 — Gestão Pastoral - Paróquia Santa Teresa d'Ávila (Cloud Firestore)
+ * Service Worker v26 — Gestão Pastoral - Paróquia Santa Teresa d'Ávila (Cloud Firestore)
  */
 
-const CACHE_NAME = 'santa-teresa-pastoral-v25';
+const CACHE_NAME = 'santa-teresa-pastoral-v26';
 const CORE_ASSETS = [
   './',
   './index.html',
