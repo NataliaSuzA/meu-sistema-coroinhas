@@ -12,6 +12,7 @@ import {
   closeModal,
   escapeHtml,
   formatDateTimeBR,
+  getAccountMembers,
   getFirstName,
   getInitials,
   getUserMemberships,
@@ -65,8 +66,357 @@ const MENU_ITEMS = [
 ];
 
 let currentUser = null;
+let authenticatedUserId = null;
+let isSimulatedProfile = false;
+let lastRealLoginPassword = '';
 let currentRoute = 'dashboard';
 let deferredInstallPrompt = null;
+
+function formatBrazilPhoneMask(rawValue) {
+  const digits = String(rawValue || '').replace(/\D/g, '').slice(0, 11);
+  if (digits.length === 0) return '';
+  if (digits.length <= 2) return `(${digits}`;
+  if (digits.length <= 6) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  if (digits.length <= 10) return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7, 11)}`;
+}
+
+function isValidBirthDateISO(val) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(val || '').trim());
+}
+
+function evaluateFirstAccessRequirement(user) {
+  if (!user) {
+    return { required: false, needsPasswordChange: false, needsWhatsapp: false, missingBirthDates: false, isFamily: false };
+  }
+  const needsPasswordChange = user.primeiroAcessoConcluido !== true;
+  const phoneDigits = String(user.whatsapp || user.phone || '').replace(/\D/g, '');
+  const needsWhatsapp = phoneDigits.length < 10 || phoneDigits.length > 11;
+  const members = getAccountMembers(user);
+  const isFam = members.length > 1;
+  const missingBirthDates = isFam
+    ? members.some((m) => !isValidBirthDateISO(m.dataNascimento || m.birthDate))
+    : !isValidBirthDateISO(user.dataNascimento || user.birthDate || members[0]?.dataNascimento || members[0]?.birthDate);
+
+  return {
+    required: needsPasswordChange || needsWhatsapp || missingBirthDates,
+    needsPasswordChange,
+    needsWhatsapp,
+    missingBirthDates,
+    isFamily: isFam,
+    members,
+  };
+}
+
+function closeFirstAccessOverlay() {
+  const overlay = document.getElementById('first-access-overlay');
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.classList.remove('flex');
+  }
+  document.body.classList.remove('overflow-hidden');
+}
+
+function openFirstAccessOverlay(user, req, { loginPassword = '', onCompleted } = {}) {
+  const overlay = document.getElementById('first-access-overlay');
+  const dialog = document.getElementById('first-access-dialog');
+  if (!overlay || !dialog) return;
+
+  const pastorals = dataService.getPastorals();
+  const pastoralMap = Object.fromEntries(pastorals.map((p) => [p.id, p]));
+  const maskedPhone = formatBrazilPhoneMask(user.whatsapp || user.phone || '');
+  const members = req.members || getAccountMembers(user);
+  const isFam = members.length > 1;
+  const singleBirthValue =
+    user.dataNascimento || user.birthDate || members[0]?.dataNascimento || members[0]?.birthDate || '';
+  const displayGreetingName = isFam ? user.name.split('(')[0].trim() : getFirstName(user.name);
+
+  dialog.innerHTML = `
+    <div class="px-6 py-5 bg-gradient-to-r from-[#2B1B18] via-[#3E2723] to-[#5D4037] text-white">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0 shadow-inner">
+          <i data-lucide="shield-check" class="w-6 h-6"></i>
+        </div>
+        <div class="min-w-0">
+          <p class="text-[10px] font-extrabold uppercase tracking-[0.18em] text-amber-300">Paróquia Santa Teresa d'Ávila</p>
+          <h3 id="fa-modal-title" class="text-lg font-extrabold leading-snug text-white">Regularize seu Primeiro Acesso</h3>
+        </div>
+      </div>
+      <p class="text-xs text-amber-100/90 mt-3 leading-relaxed">
+        Olá, <strong>${escapeHtml(displayGreetingName)}</strong>! Para garantir a segurança da sua conta e manter o mural de aniversariantes e contatos da pastoral atualizados, preencha os dados abaixo para liberar seu acesso.
+      </p>
+    </div>
+
+    <form id="first-access-form" class="p-6 max-h-[75vh] overflow-y-auto custom-scrollbar bg-white space-y-4" novalidate>
+      <!-- WhatsApp -->
+      <div>
+        <label for="fa-whatsapp" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1.5">
+          WhatsApp *
+        </label>
+        <div class="relative">
+          <i data-lucide="phone" class="w-4 h-4 text-[#B45309] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+          <input id="fa-whatsapp" name="whatsapp" type="tel" inputmode="numeric" required
+            value="${escapeHtml(maskedPhone)}" placeholder="(19) 99999-9999" maxlength="15"
+            class="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E6DACE] bg-[#FAF6F0] focus:bg-white focus:border-[#B45309] focus:ring-2 focus:ring-amber-600/15 outline-none text-sm font-semibold text-[#3E2723] transition">
+        </div>
+        <p class="text-[11px] text-[#8D6E63] mt-1">Informe DDD + número (10 ou 11 dígitos).</p>
+      </div>
+
+      <!-- Data de Nascimento (Individual ou por Irmão em Conta Familiar) -->
+      ${
+        isFam
+          ? `
+        <div class="rounded-2xl bg-[#FAF6F0] border border-[#E6DACE] p-4 space-y-3">
+          <div class="flex items-center gap-2">
+            <i data-lucide="cake" class="w-4 h-4 text-[#B45309] shrink-0"></i>
+            <div>
+              <p class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723]">Datas de Nascimento da Família *</p>
+              <p class="text-[11px] text-[#6D4C41]">Preencha a data de nascimento de cada integrante vinculado a esta conta.</p>
+            </div>
+          </div>
+          <div class="space-y-2.5">
+            ${members
+              .map((m) => {
+                const mBirth = m.dataNascimento || m.birthDate || '';
+                const pName = m.pastoralId ? pastoralMap[m.pastoralId]?.shortName : '';
+                return `
+                  <div class="bg-white rounded-xl border border-[#E6DACE] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <label for="fa-birth-${escapeHtml(m.id)}" class="block text-xs font-extrabold text-[#3E2723] truncate">
+                        ${escapeHtml(m.name)}
+                      </label>
+                      ${pName ? `<span class="text-[10px] font-bold text-[#B45309]">${escapeHtml(pName)}</span>` : ''}
+                    </div>
+                    <input id="fa-birth-${escapeHtml(m.id)}" type="date" required
+                      data-fa-member-birth="${escapeHtml(m.id)}"
+                      value="${escapeHtml(mBirth)}"
+                      class="px-3 py-2 rounded-xl border border-[#E6DACE] bg-[#FAF6F0] focus:bg-white focus:border-[#B45309] text-sm font-semibold text-[#3E2723] outline-none sm:w-44">
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `
+          : `
+        <div>
+          <label for="fa-birth-single" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1.5">
+            Data de Nascimento *
+          </label>
+          <div class="relative">
+            <i data-lucide="cake" class="w-4 h-4 text-[#B45309] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="fa-birth-single" name="birthDate" type="date" required value="${escapeHtml(singleBirthValue)}"
+              class="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[#E6DACE] bg-[#FAF6F0] focus:bg-white focus:border-[#B45309] focus:ring-2 focus:ring-amber-600/15 outline-none text-sm font-semibold text-[#3E2723] transition">
+          </div>
+        </div>
+      `
+      }
+
+      <!-- Alteração Obrigatória de Senha (sempre que primeiroAcessoConcluido !== true) -->
+      ${
+        req.needsPasswordChange
+          ? `
+        <div class="rounded-2xl bg-amber-50/70 border border-amber-300/80 p-4 space-y-3">
+          <div class="flex items-center gap-2">
+            <i data-lucide="key-round" class="w-4 h-4 text-[#B45309] shrink-0"></i>
+            <div>
+              <p class="text-xs font-extrabold uppercase tracking-wider text-[#78350F]">Defina sua Nova Senha Pessoal *</p>
+              <p class="text-[11px] text-[#6D4C41]">Mínimo de 6 caracteres. Toque no ícone de olho para conferir o que digitou.</p>
+            </div>
+          </div>
+
+          <div id="fa-current-password-wrap" class="hidden">
+            <label for="fa-current-password" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">
+              Senha Atual (para confirmação) *
+            </label>
+            <div class="relative">
+              <input id="fa-current-password" name="currentPassword" type="password" autocomplete="current-password"
+                placeholder="Digite sua senha atual"
+                class="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-amber-300 bg-white focus:border-[#B45309] outline-none text-sm text-[#3E2723]">
+              <button type="button" class="fa-pw-toggle-btn" data-toggle-pw="fa-current-password" aria-label="Mostrar ou ocultar senha atual">
+                <i data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="fa-new-password" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">
+              Nova Senha *
+            </label>
+            <div class="relative">
+              <input id="fa-new-password" name="newPassword" type="password" required minlength="6" autocomplete="new-password"
+                placeholder="Mínimo de 6 caracteres"
+                class="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E6DACE] bg-white focus:border-[#B45309] outline-none text-sm text-[#3E2723]">
+              <button type="button" class="fa-pw-toggle-btn" data-toggle-pw="fa-new-password" aria-label="Mostrar ou ocultar nova senha">
+                <i data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="fa-confirm-password" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">
+              Confirmar Nova Senha *
+            </label>
+            <div class="relative">
+              <input id="fa-confirm-password" name="confirmPassword" type="password" required minlength="6" autocomplete="new-password"
+                placeholder="Repita a nova senha"
+                class="w-full pl-3.5 pr-11 py-2.5 rounded-xl border border-[#E6DACE] bg-white focus:border-[#B45309] outline-none text-sm text-[#3E2723]">
+              <button type="button" class="fa-pw-toggle-btn" data-toggle-pw="fa-confirm-password" aria-label="Mostrar ou ocultar confirmação de senha">
+                <i data-lucide="eye" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+      `
+          : ''
+      }
+
+      <p id="fa-error-box" class="hidden text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"></p>
+
+      <div class="pt-1">
+        <button id="fa-submit-btn" type="submit"
+          class="w-full py-3 px-5 rounded-xl bg-[#3E2723] hover:bg-[#5D4037] text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2">
+          <i data-lucide="check-circle-2" class="w-4 h-4 text-amber-400"></i>
+          <span>Salvar e Liberar Acesso</span>
+        </button>
+      </div>
+    </form>
+  `;
+
+  overlay.classList.remove('hidden');
+  overlay.classList.add('flex');
+  document.body.classList.add('overflow-hidden');
+  refreshIcons();
+
+  const whatsappInput = dialog.querySelector('#fa-whatsapp');
+  const errorBox = dialog.querySelector('#fa-error-box');
+  const submitBtn = dialog.querySelector('#fa-submit-btn');
+  const form = dialog.querySelector('#first-access-form');
+
+  const showFormError = (msg) => {
+    if (!errorBox) return;
+    errorBox.textContent = msg;
+    errorBox.classList.remove('hidden');
+  };
+
+  whatsappInput?.addEventListener('input', (e) => {
+    e.target.value = formatBrazilPhoneMask(e.target.value);
+  });
+
+  dialog.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const targetInput = dialog.querySelector(`#${btn.dataset.togglePw}`);
+      if (!targetInput) return;
+      const revealing = targetInput.type === 'password';
+      targetInput.type = revealing ? 'text' : 'password';
+      btn.innerHTML = `<i data-lucide="${revealing ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>`;
+      refreshIcons();
+    });
+  });
+
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (errorBox) errorBox.classList.add('hidden');
+
+    const rawWhatsapp = String(whatsappInput?.value || '').trim();
+    const digits = rawWhatsapp.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 11) {
+      showFormError('Informe um WhatsApp válido com DDD (10 ou 11 dígitos).');
+      whatsappInput?.focus();
+      return;
+    }
+    const formattedWhatsapp = formatBrazilPhoneMask(digits);
+
+    let singleBirth = '';
+    let familyBirthDates = null;
+
+    if (isFam) {
+      familyBirthDates = {};
+      const birthInputs = Array.from(dialog.querySelectorAll('[data-fa-member-birth]'));
+      for (const inp of birthInputs) {
+        const val = String(inp.value || '').trim();
+        if (!isValidBirthDateISO(val)) {
+          const mName = members.find((m) => m.id === inp.dataset.faMemberBirth)?.name || 'integrante';
+          showFormError(`Informe a data de nascimento de ${mName}.`);
+          inp.focus();
+          return;
+        }
+        familyBirthDates[inp.dataset.faMemberBirth] = val;
+      }
+    } else {
+      const singleInput = dialog.querySelector('#fa-birth-single');
+      singleBirth = String(singleInput?.value || '').trim();
+      if (!isValidBirthDateISO(singleBirth)) {
+        showFormError('Informe sua data de nascimento para continuar.');
+        singleInput?.focus();
+        return;
+      }
+    }
+
+    let newPassword = '';
+    if (req.needsPasswordChange) {
+      const newPwInput = dialog.querySelector('#fa-new-password');
+      const confirmPwInput = dialog.querySelector('#fa-confirm-password');
+      newPassword = String(newPwInput?.value || '');
+      const confirmPassword = String(confirmPwInput?.value || '');
+      if (newPassword.length < 6) {
+        showFormError('A nova senha deve conter no mínimo 6 caracteres.');
+        newPwInput?.focus();
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        showFormError('A confirmação de senha não confere. Digite a mesma senha nos dois campos.');
+        confirmPwInput?.focus();
+        return;
+      }
+    }
+
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.classList.add('opacity-70');
+    }
+
+    try {
+      if (req.needsPasswordChange) {
+        const manualCurrent = String(dialog.querySelector('#fa-current-password')?.value || '');
+        const pwResult = await authService.updatePasswordOnFirstAccess(user, newPassword, {
+          currentPassword: manualCurrent || loginPassword || lastRealLoginPassword,
+        });
+        if (!pwResult.ok) {
+          if (pwResult.requiresCurrentPassword) {
+            const curWrap = dialog.querySelector('#fa-current-password-wrap');
+            curWrap?.classList.remove('hidden');
+            dialog.querySelector('#fa-current-password')?.focus();
+          }
+          showFormError(pwResult.error || 'Não foi possível atualizar sua senha.');
+          return;
+        }
+        lastRealLoginPassword = newPassword;
+      }
+
+      const saveResult = await dataService.completeFirstAccessRegularization(user.id, {
+        whatsapp: formattedWhatsapp,
+        dataNascimento: singleBirth,
+        familyBirthDates,
+        newPassword,
+      });
+
+      if (!saveResult.ok) {
+        showFormError(saveResult.error || 'Não foi possível salvar seu cadastro.');
+        return;
+      }
+
+      closeFirstAccessOverlay();
+      showToast('✅ Cadastro regularizado com sucesso! Bem-vindo(a)!');
+      onCompleted?.(saveResult.user);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.classList.remove('opacity-70');
+      }
+    }
+  });
+}
 
 function isLocalDevEnvironment() {
   const host = window.location.hostname;
@@ -216,9 +566,10 @@ function handleRealtimeFirestoreSync() {
 
   // Não interrompe digitação ou modal aberto ao receber atualização remota em tempo real
   const modalOpen = !document.getElementById('modal-root')?.classList.contains('hidden');
+  const firstAccessOpen = !document.getElementById('first-access-overlay')?.classList.contains('hidden');
   const activeTag = document.activeElement?.tagName;
   const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
-  if (!modalOpen && !isTyping) {
+  if (!modalOpen && !firstAccessOpen && !isTyping) {
     renderCurrentRoute();
   }
 }
@@ -275,9 +626,11 @@ async function init() {
         isLocalDevEnvironment());
 
     const targetUser = canRestoreSwitched ? savedUser : authMatchedUser;
+    authenticatedUserId = authMatchedUser?.id || null;
 
     if (targetUser && targetUser.status === 'Ativo') {
-      loginAs(targetUser, { silent: true });
+      const isSwitchedSession = Boolean(authMatchedUser && targetUser.id !== authMatchedUser.id);
+      loginAs(targetUser, { silent: true, isSimulated: isSwitchedSession });
     } else {
       await authService.logout();
       showLoginScreen();
@@ -473,8 +826,12 @@ function bindGlobalEvents() {
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
     closeNotificationsPopover();
+    closeFirstAccessOverlay();
     await authService.logout();
     currentUser = null;
+    authenticatedUserId = null;
+    isSimulatedProfile = false;
+    lastRealLoginPassword = '';
     showLoginScreen();
     showToast('Você saiu do portal.', 'info');
   });
@@ -486,7 +843,8 @@ function bindGlobalEvents() {
     closeNotificationsPopover();
     resetSchedulesTab();
     resetDashboardFilter();
-    loginAs(target, { silent: false });
+    const simulated = Boolean(authenticatedUserId && target.id !== authenticatedUserId);
+    loginAs(target, { silent: false, isSimulated: simulated });
   });
 
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
@@ -528,7 +886,9 @@ function bindGlobalEvents() {
       }
 
       errorEl.classList.add('hidden');
-      loginAs(matchedUser);
+      authenticatedUserId = matchedUser.id;
+      lastRealLoginPassword = password;
+      loginAs(matchedUser, { silent: false, isSimulated: false, loginPassword: password });
     } catch {
       errorEl.textContent = 'Erro ao conectar ao servidor. Tente novamente em instantes.';
       errorEl.classList.remove('hidden');
@@ -601,7 +961,10 @@ function showLoginScreen() {
     quickBox.querySelectorAll('[data-quick-login]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = dataService.getUserById(btn.dataset.quickLogin);
-        if (target) loginAs(target);
+        if (target) {
+          const simulated = Boolean(authenticatedUserId && target.id !== authenticatedUserId);
+          loginAs(target, { isSimulated: simulated });
+        }
       });
     });
   } else if (quickBox) {
@@ -616,8 +979,9 @@ function getFallbackAllowedRoute(user, permissions) {
   return firstAllowed ? firstAllowed.id : 'notices';
 }
 
-function loginAs(user, { silent = false } = {}) {
+function loginAs(user, { silent = false, isSimulated = false, loginPassword = '' } = {}) {
   currentUser = user;
+  isSimulatedProfile = Boolean(isSimulated || (authenticatedUserId && user.id !== authenticatedUserId));
   dataService.setSessionUserId(user.id);
   authService.syncDemoProfileSession(user);
 
@@ -634,6 +998,27 @@ function loginAs(user, { silent = false } = {}) {
   renderNotificationsBell();
   renderSidebar();
   renderCurrentRoute();
+
+  // Regra de Regularização de Primeiro Acesso: exige WhatsApp, Data(s) de Nascimento e Nova Senha
+  // APENAS no login real do próprio usuário (nunca ao simular outro perfil via "Alternar perfil")
+  if (!isSimulatedProfile) {
+    const req = evaluateFirstAccessRequirement(user);
+    if (req.required) {
+      openFirstAccessOverlay(user, req, {
+        loginPassword: loginPassword || lastRealLoginPassword,
+        onCompleted: (updatedUser) => {
+          currentUser = updatedUser;
+          renderHeader();
+          renderNotificationsBell();
+          renderSidebar();
+          renderCurrentRoute();
+        },
+      });
+      return;
+    }
+  }
+
+  closeFirstAccessOverlay();
 
   if (!silent) {
     const pastorals = dataService.getPastorals();

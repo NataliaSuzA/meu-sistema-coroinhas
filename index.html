@@ -317,8 +317,15 @@
     </div>
   </div>
 
+  <!-- Modal Bloqueante Obrigatório: Regularização de Primeiro Acesso (sem X, sem Cancelar, sem fechar ao clicar fora) -->
+  <div id="first-access-overlay" class="first-access-overlay fixed inset-0 z-[65] hidden items-center justify-center p-4 bg-[#2B1B18]/85 backdrop-blur-sm overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="fa-modal-title">
+    <div id="first-access-dialog" class="bg-[#FDFBF7] rounded-3xl shadow-2xl border border-amber-400/50 w-full max-w-lg my-6 overflow-hidden animate-modal-in">
+      <!-- Preenchido dinamicamente pelo app.js -->
+    </div>
+  </div>
+
   <!-- Container de Notificações (Toast) -->
-  <div id="toast-container" class="fixed bottom-5 right-5 z-[60] flex flex-col gap-2.5 max-w-sm w-[calc(100%-2.5rem)] pointer-events-none"></div>
+  <div id="toast-container" class="fixed bottom-5 right-5 z-[80] flex flex-col gap-2.5 max-w-sm w-[calc(100%-2.5rem)] pointer-events-none"></div>
 
   <script type="module" src="./js/app.js"></script>
 </body>

@@ -32,6 +32,7 @@ import {
   onSnapshot,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
   writeBatch,
 } from './firebaseConfig.js';
@@ -95,6 +96,10 @@ let pendingWriteCount = 0;
 function sanitizeForFirestore(value) {
   if (value === undefined) return null;
   if (value === null || typeof value !== 'object') return value;
+  // Preserva sentinelas nativas do SDK Firestore (ex: serverTimestamp()) e objetos Timestamp/Date
+  if (value.constructor && value.constructor !== Object && !Array.isArray(value)) {
+    return value;
+  }
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeForFirestore(item));
   }
@@ -109,7 +114,7 @@ function sanitizeForFirestore(value) {
 
 /**
  * Normaliza documentos vindos do Firestore garantindo compatibilidade entre
- * os campos em português (`integrantes`, `roteiroCelebrante`) e a camada de UI.
+ * os campos em português (`integrantes`, `whatsapp`, `dataNascimento`, `roteiroCelebrante`) e a camada de UI.
  */
 function normalizeFromFirestore(colName, docId, data) {
   const item = { ...data, id: data.id || docId };
@@ -118,13 +123,26 @@ function normalizeFromFirestore(colName, docId, data) {
       ? item.integrantes
       : Array.isArray(item.familyMembers) && item.familyMembers.length > 0
         ? item.familyMembers
-        : [{ id: item.id, name: item.name || '', birthDate: item.birthDate || '', pastoralId: '' }];
-    const members = rawMembers.map((m) => ({
-      id: m.id || item.id,
-      name: m.name || item.name || '',
-      birthDate: m.birthDate || '',
-      pastoralId: m.pastoralId || '',
-    }));
+        : Array.isArray(item.membrosFamilia) && item.membrosFamilia.length > 0
+          ? item.membrosFamilia
+          : [{ id: item.id, name: item.name || '', birthDate: item.dataNascimento || item.birthDate || '', pastoralId: '' }];
+    const members = rawMembers.map((m) => {
+      const bDate = m.dataNascimento || m.birthDate || '';
+      return {
+        id: m.id || item.id,
+        name: m.name || item.name || '',
+        birthDate: bDate,
+        dataNascimento: bDate,
+        pastoralId: m.pastoralId || '',
+        ...(Array.isArray(m.pastoralIds) ? { pastoralIds: m.pastoralIds } : {}),
+      };
+    });
+    const resolvedPhone = item.whatsapp || item.phone || '';
+    const resolvedBirth = item.dataNascimento || item.birthDate || members[0]?.birthDate || '';
+    item.phone = resolvedPhone;
+    item.whatsapp = resolvedPhone;
+    item.birthDate = resolvedBirth;
+    item.dataNascimento = resolvedBirth;
     item.integrantes = members;
     item.familyMembers = members;
   } else if (colName === COLLECTIONS.SCHEDULES) {
@@ -450,6 +468,32 @@ export const storageAdapter = {
     cache.lists[colName] = list;
     trackWrite(setDoc(doc(db, colName, clean.id), clean));
     return clean;
+  },
+
+  /**
+   * Grava e aguarda a confirmação no Cloud Firestore com `atualizadoEm: serverTimestamp()`,
+   * mantendo o cache reativo imediatamente sincronizado.
+   */
+  async upsertDocWithServerTimestamp(colName, item) {
+    const clean = normalizeForFirestore(colName, item);
+    const firestorePayload = {
+      ...clean,
+      atualizadoEm: serverTimestamp(),
+    };
+    await setDoc(doc(db, colName, clean.id), firestorePayload, { merge: true });
+    const cachedItem = {
+      ...clean,
+      atualizadoEm: new Date().toISOString(),
+    };
+    const list = cache.lists[colName] || [];
+    const idx = list.findIndex((x) => x.id === cachedItem.id);
+    if (idx >= 0) {
+      list[idx] = cachedItem;
+    } else {
+      list.push(cachedItem);
+    }
+    cache.lists[colName] = list;
+    return cachedItem;
   },
 
   removeDoc(colName, id) {

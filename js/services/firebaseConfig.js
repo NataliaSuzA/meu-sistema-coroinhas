@@ -26,6 +26,7 @@ import {
   onSnapshot,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
@@ -58,6 +59,7 @@ export {
   query,
   reauthenticateWithCredential,
   runTransaction,
+  serverTimestamp,
   setDoc,
   signInWithEmailAndPassword,
   signOut,

@@ -320,6 +320,61 @@ export const dataService = {
     return { ok: true, user: updated };
   },
 
+  /**
+   * Salva os dados obrigatórios da Regularização de Primeiro Acesso no Cloud Firestore
+   * com `primeiroAcessoConcluido: true` e `atualizadoEm: serverTimestamp()`.
+   */
+  async completeFirstAccessRegularization(
+    userId,
+    { whatsapp, dataNascimento = '', familyBirthDates = null, newPassword = '' },
+  ) {
+    const existing = this.getUserById(userId);
+    if (!existing) return { ok: false, error: 'Usuário não encontrado.' };
+
+    const baseMembers = normalizeFamilyMembers(existing);
+    const updatedMembers = baseMembers.map((m) => {
+      const memberDate =
+        familyBirthDates && typeof familyBirthDates === 'object' && familyBirthDates[m.id]
+          ? String(familyBirthDates[m.id]).trim()
+          : baseMembers.length === 1 && dataNascimento
+            ? String(dataNascimento).trim()
+            : m.dataNascimento || m.birthDate || '';
+      return {
+        ...m,
+        birthDate: memberDate,
+        dataNascimento: memberDate,
+      };
+    });
+
+    const primaryBirth =
+      updatedMembers.length === 1
+        ? String(dataNascimento || updatedMembers[0]?.birthDate || '').trim()
+        : String(updatedMembers[0]?.birthDate || existing.dataNascimento || existing.birthDate || '').trim();
+
+    const cleanWhatsapp = String(whatsapp || '').trim();
+    const payload = {
+      ...existing,
+      phone: cleanWhatsapp,
+      whatsapp: cleanWhatsapp,
+      birthDate: primaryBirth,
+      dataNascimento: primaryBirth,
+      integrantes: updatedMembers,
+      familyMembers: updatedMembers,
+      primeiroAcessoConcluido: true,
+      ...(newPassword ? { password: newPassword } : {}),
+    };
+
+    try {
+      const saved = await storageAdapter.upsertDocWithServerTimestamp(COLLECTIONS.USERS, payload);
+      return { ok: true, user: saved };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || 'Erro ao salvar os dados no servidor. Tente novamente.',
+      };
+    }
+  },
+
   deleteUser(id) {
     storageAdapter.removeDoc(COLLECTIONS.USERS, id);
   },

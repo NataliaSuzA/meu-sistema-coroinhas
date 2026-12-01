@@ -177,6 +177,57 @@ export const authService = {
   },
 
   /**
+   * Atualiza a senha no Firebase Authentication durante a Regularização de Primeiro Acesso,
+   * tratando automaticamente `auth/requires-recent-login` via `reauthenticateWithCredential`.
+   * Só executa alteração no Firebase Auth se o e-mail autenticado corresponder ao próprio usuário.
+   */
+  async updatePasswordOnFirstAccess(user, newPassword, { currentPassword = '' } = {}) {
+    const fresh = dataService.getUserById(user.id) || user;
+    const email = String(fresh.email || '').trim().toLowerCase();
+    const fbUser = auth.currentUser;
+
+    if (!email || !fbUser || String(fbUser.email || '').trim().toLowerCase() !== email) {
+      return { ok: true, mode: 'firestore-only' };
+    }
+
+    try {
+      await updatePassword(fbUser, newPassword);
+      return { ok: true, mode: 'firebase-auth' };
+    } catch (err) {
+      const code = err?.code || '';
+      if (code === 'auth/weak-password') {
+        return { ok: false, error: 'A nova senha deve ter no mínimo 6 caracteres.' };
+      }
+
+      if (code === 'auth/requires-recent-login') {
+        const candidates = Array.from(
+          new Set([String(currentPassword || ''), String(fresh.password || '')].filter(Boolean)),
+        );
+        for (const candidate of candidates) {
+          try {
+            const cred = EmailAuthProvider.credential(email, candidate);
+            await reauthenticateWithCredential(fbUser, cred);
+            await updatePassword(fbUser, newPassword);
+            return { ok: true, mode: 'firebase-auth-reauth' };
+          } catch {
+            // tenta próximo candidato ou solicita confirmação manual
+          }
+        }
+        return {
+          ok: false,
+          requiresCurrentPassword: true,
+          error: 'Por segurança, informe sua senha atual para confirmar a alteração da senha.',
+        };
+      }
+
+      return {
+        ok: false,
+        error: 'Não foi possível atualizar sua senha no momento. Tente novamente.',
+      };
+    }
+  },
+
+  /**
    * Mantém a sessão autenticada do Firebase Auth intacta ao alternar visualização de perfil
    * (exclusivo da Coordenação Geral / localhost), preservando `request.auth != null`.
    */
