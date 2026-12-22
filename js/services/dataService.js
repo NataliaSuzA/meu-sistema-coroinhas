@@ -263,15 +263,20 @@ export const dataService = {
       familyMembers.length > 1
         ? user.name?.trim() || `Família (${familyMembers.map((m) => m.name.split(' ')[0]).join(' & ')})`
         : familyMembers[0].name;
-    const primaryBirth = familyMembers[0].birthDate || user.birthDate || '';
+    const primaryBirth = familyMembers[0].birthDate || user.dataNascimento || user.birthDate || '';
+    const phoneVal = String(user.whatsapp ?? user.phone ?? existing?.whatsapp ?? existing?.phone ?? '').trim();
 
     const payload = {
       ...(existing || {}),
       ...user,
       id,
       name: primaryName,
+      phone: phoneVal,
+      whatsapp: phoneVal,
       birthDate: primaryBirth,
+      dataNascimento: primaryBirth,
       password: user.password || existing?.password || 'pastoral2026',
+      primeiroAcessoConcluido: existing ? Boolean(existing.primeiroAcessoConcluido) : false,
       memberships: cleanMemberships,
       integrantes: familyMembers,
       familyMembers,

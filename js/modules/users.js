@@ -295,36 +295,114 @@ function openUserModal(existing, actor, onSaved) {
   const otherPastoralsMemberships = existingMemberships.filter((m) => !managedIds.has(m.pastoralId));
   const initialMembers = existing
     ? getAccountMembers(existing)
-    : [{ id: '', name: '', birthDate: '' }];
+    : [{ id: '', name: '', birthDate: '', pastoralId: '' }];
+  let accountMode = initialMembers.length > 1 ? 'family' : 'individual';
+  const firstMember = initialMembers[0] || { id: '', name: '', birthDate: '', pastoralId: '' };
 
   openModal({
-    title: existing ? 'Editar Conta & Vínculos Pastorais' : 'Cadastrar Novo Membro / Conta Familiar',
+    title: existing ? 'Editar Usuário & Vínculos Pastorais' : 'Cadastrar Novo Usuário',
     maxWidth: 'max-w-2xl',
     bodyHtml: `
       <form id="user-form" class="space-y-4">
-        <!-- Dados Únicos de Acesso da Conta -->
+        <!-- Seletor Claro: Conta Individual vs Conta Familiar -->
+        <div class="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#F5EFE6] border border-[#E6DACE]">
+          <button type="button" data-account-mode="individual"
+            class="usr-mode-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition ${
+              accountMode === 'individual'
+                ? 'bg-[#3E2723] text-amber-300 shadow-xs'
+                : 'text-[#5D4037] hover:bg-white/70'
+            }">
+            <i data-lucide="user" class="w-4 h-4"></i>
+            <span>Usuário Individual</span>
+          </button>
+          <button type="button" data-account-mode="family"
+            class="usr-mode-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition ${
+              accountMode === 'family'
+                ? 'bg-[#3E2723] text-amber-300 shadow-xs'
+                : 'text-[#5D4037] hover:bg-white/70'
+            }">
+            <i data-lucide="users" class="w-4 h-4"></i>
+            <span>Conta Familiar (Irmãos)</span>
+          </button>
+        </div>
+
+        <!-- Modo 1: Usuário Individual (Simples e Direto) -->
+        <div id="individual-member-section" class="${accountMode === 'individual' ? '' : 'hidden'} p-3.5 rounded-xl bg-amber-50/40 border border-amber-300/70 space-y-3">
+          <div class="flex items-center gap-2">
+            <i data-lucide="user-round" class="w-4 h-4 text-[#B45309]"></i>
+            <span class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723]">Dados do Membro</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div class="sm:col-span-8">
+              <label for="usr-single-name" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Nome Completo / de Exibição *</label>
+              <input id="usr-single-name" name="singleName" type="text" ${accountMode === 'individual' ? 'required' : ''}
+                value="${escapeHtml(firstMember.name || existing?.name || '')}" placeholder="Ex: Maria Clara"
+                class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
+            </div>
+            <div class="sm:col-span-4">
+              <label for="usr-single-birth" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Nascimento (opcional)</label>
+              <input id="usr-single-birth" name="singleBirth" type="date"
+                value="${escapeHtml(firstMember.birthDate || existing?.birthDate || '')}"
+                class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
+            </div>
+          </div>
+        </div>
+
+        <!-- Modo 2: Conta Familiar (2 ou mais irmãos no mesmo login) -->
+        <div id="family-members-section" class="${accountMode === 'family' ? '' : 'hidden'} p-3.5 rounded-xl bg-amber-50/50 border border-amber-300/80 space-y-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <span class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723] flex items-center gap-1.5">
+                <i data-lucide="users" class="w-3.5 h-3.5 text-[#B45309]"></i>
+                Irmãos Vinculados à Conta Familiar
+              </span>
+              <p class="text-[11px] text-[#6D4C41]">Cada irmão terá escala, presença e aniversário individuais no mesmo login.</p>
+            </div>
+            <button id="btn-add-family-member" type="button"
+              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#B45309] hover:bg-[#92400E] text-white transition">
+              <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
+              + Adicionar Irmão
+            </button>
+          </div>
+
+          <div id="family-title-wrap">
+            <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Nome da Conta Familiar (Opcional)</label>
+            <input name="accountName" value="${escapeHtml(initialMembers.length > 1 ? existing?.name || '' : '')}"
+              placeholder="Ex: Família Silva (Pedro Lucas & João Miguel)"
+              class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
+          </div>
+
+          <div id="family-members-list" class="space-y-2.5"></div>
+        </div>
+
+        <!-- Dados de Acesso da Conta -->
         <div class="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E6DACE] space-y-3">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723]">Dados de Acesso da Conta</span>
-            <span class="text-[11px] text-[#6D4C41]">Login único compartilhado entre irmãos</span>
+            <span class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723]">Dados de Acesso</span>
+            <span id="access-mode-hint" class="text-[11px] text-[#6D4C41]">
+              ${accountMode === 'family' ? 'Login único compartilhado entre irmãos' : 'Acesso individual ao portal'}
+            </span>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">E-mail de Login *</label>
-              <input name="email" type="email" required value="${escapeHtml(existing?.email || '')}" placeholder="familia@santateresa.org.br"
+              <input name="email" type="email" required value="${escapeHtml(existing?.email || '')}"
+                placeholder="${accountMode === 'family' ? 'familia@paroquia.com' : 'nome@paroquia.com'}"
                 class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
             </div>
             <div>
-              <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Telefone / WhatsApp (Responsável)</label>
-              <input name="phone" value="${escapeHtml(existing?.phone || '')}" placeholder="(11) 99999-0000"
+              <label id="usr-phone-label" class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">
+                ${accountMode === 'family' ? 'WhatsApp (Responsável)' : 'WhatsApp (opcional)'}
+              </label>
+              <input name="phone" value="${escapeHtml(existing?.whatsapp || existing?.phone || '')}" placeholder="(19) 99999-9999"
                 class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Senha de Acesso ${existing ? '(deixe vazio p/ manter)' : '*'}</label>
+              <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Senha Inicial ${existing ? '(deixe vazio p/ manter)' : '*'}</label>
               <input name="password" type="password" ${existing ? '' : 'required'} minlength="6" value="" placeholder="${existing ? '••••••••' : 'Mínimo 6 caracteres'}"
                 class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
             </div>
@@ -337,33 +415,6 @@ function openUserModal(existing, actor, onSaved) {
               </select>
             </div>
           </div>
-        </div>
-
-        <!-- Integrantes da Conta (1 ou mais irmãos) -->
-        <div class="p-3.5 rounded-xl bg-amber-50/50 border border-amber-300/80 space-y-3">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div>
-              <span class="text-xs font-extrabold uppercase tracking-wider text-[#3E2723] flex items-center gap-1.5">
-                <i data-lucide="users" class="w-3.5 h-3.5 text-[#B45309]"></i>
-                Integrantes Vinculados à Conta
-              </span>
-              <p class="text-[11px] text-[#6D4C41]">Adicione irmãos na mesma conta: cada um terá escala, presença e aniversário individuais.</p>
-            </div>
-            <button id="btn-add-family-member" type="button"
-              class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#B45309] hover:bg-[#92400E] text-white transition">
-              <i data-lucide="user-plus" class="w-3.5 h-3.5"></i>
-              + Adicionar Irmão / Integrante
-            </button>
-          </div>
-
-          <div id="family-title-wrap" class="${initialMembers.length > 1 ? '' : 'hidden'}">
-            <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1">Nome da Conta Familiar (Opcional)</label>
-            <input name="accountName" value="${escapeHtml(initialMembers.length > 1 ? existing?.name || '' : '')}"
-              placeholder="Ex: Família Silva (Pedro Lucas & João Miguel)"
-              class="w-full px-3 py-2 rounded-xl border border-[#E6DACE] bg-white text-sm focus:border-[#B45309] outline-none">
-          </div>
-
-          <div id="family-members-list" class="space-y-2.5"></div>
         </div>
 
         ${
@@ -380,11 +431,11 @@ function openUserModal(existing, actor, onSaved) {
         <!-- Vínculos Multi-Pastoral (N:N) -->
         <div class="pt-2 border-t border-[#E6DACE]/80 space-y-2.5">
           <div>
-            <label class="block text-xs font-bold uppercase tracking-wider text-[#3E2723]">Vínculos nas Pastorais (Multi-Pastoral)</label>
+            <label class="block text-xs font-bold uppercase tracking-wider text-[#3E2723]">Vínculos nas Pastorais *</label>
             <p class="text-[11px] text-[#6D4C41]">
               ${
                 generalAdmin
-                  ? 'Marque uma ou mais pastorais e defina se esta conta atua como Coordenador(a) ou Membro em cada uma.'
+                  ? 'Marque uma ou mais pastorais e defina se atua como Membro ou Coordenador(a) em cada uma.'
                   : 'Você pode gerenciar os vínculos apenas nas pastorais sob sua coordenação.'
               }
             </p>
@@ -427,6 +478,8 @@ function openUserModal(existing, actor, onSaved) {
           }
         </div>
 
+        <p id="user-form-error" class="hidden text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5"></p>
+
         <div class="flex justify-end gap-2 pt-3 border-t border-[#E6DACE]/80">
           <button type="button" id="cancel-user-btn" class="px-4 py-2 rounded-xl border border-[#E6DACE] text-sm font-semibold text-[#5D4037] hover:bg-[#FAF6F0]">Cancelar</button>
           <button type="submit" class="px-5 py-2 rounded-xl bg-[#3E2723] hover:bg-[#5D4037] text-white text-sm font-semibold transition">
@@ -436,17 +489,44 @@ function openUserModal(existing, actor, onSaved) {
       </form>
     `,
     onMount(bodyEl) {
+      const indivSection = bodyEl.querySelector('#individual-member-section');
+      const famSection = bodyEl.querySelector('#family-members-section');
+      const singleNameInput = bodyEl.querySelector('#usr-single-name');
+      const singleBirthInput = bodyEl.querySelector('#usr-single-birth');
       const fmList = bodyEl.querySelector('#family-members-list');
-      const fmTitleWrap = bodyEl.querySelector('#family-title-wrap');
+      const accessHint = bodyEl.querySelector('#access-mode-hint');
+      const phoneLabel = bodyEl.querySelector('#usr-phone-label');
+      const emailInput = bodyEl.querySelector('input[name="email"]');
+      const errorBox = bodyEl.querySelector('#user-form-error');
+
+      function showFormError(msg) {
+        if (errorBox) {
+          errorBox.textContent = msg;
+          errorBox.classList.remove('hidden');
+          errorBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        showToast(msg, 'error');
+      }
+
+      function syncPastoralCheckbox(pid) {
+        if (!pid) return;
+        const chk = bodyEl.querySelector(`.mem-check[data-pid="${pid}"]`);
+        const sel = bodyEl.querySelector(`.mem-role[data-pid="${pid}"]`);
+        if (chk && !chk.checked) {
+          chk.checked = true;
+          if (sel) sel.disabled = false;
+        }
+      }
 
       function refreshFamilyRowLabels() {
         const rows = Array.from(fmList.querySelectorAll('.family-member-row'));
-        fmTitleWrap.classList.toggle('hidden', rows.length <= 1);
         rows.forEach((row, idx) => {
           const lbl = row.querySelector('.fm-index-label');
-          if (lbl) lbl.textContent = `Integrante ${idx + 1}`;
+          if (lbl) lbl.textContent = `Irmão / Integrante ${idx + 1}`;
           const rmBtn = row.querySelector('.remove-fm-btn');
-          if (rmBtn) rmBtn.classList.toggle('hidden', rows.length <= 1);
+          if (rmBtn) rmBtn.classList.toggle('hidden', rows.length <= 2);
+          const nameInp = row.querySelector('.fm-name');
+          if (nameInp) nameInp.required = accountMode === 'family';
         });
       }
 
@@ -456,7 +536,7 @@ function openUserModal(existing, actor, onSaved) {
         row.dataset.memberId = preset.id || '';
         row.innerHTML = `
           <div class="flex items-center justify-between gap-2">
-            <span class="fm-index-label text-[11px] font-extrabold uppercase tracking-wider text-[#B45309]">Integrante</span>
+            <span class="fm-index-label text-[11px] font-extrabold uppercase tracking-wider text-[#B45309]">Irmão / Integrante</span>
             <button type="button" class="remove-fm-btn inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-red-700 hover:bg-red-50 transition">
               <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               Remover
@@ -465,7 +545,7 @@ function openUserModal(existing, actor, onSaved) {
           <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
             <div class="sm:col-span-5">
               <label class="block text-[11px] font-bold text-[#5D4037] mb-1">Nome Completo / de Exibição *</label>
-              <input type="text" required class="fm-name w-full px-3 py-2 rounded-lg border border-[#E6DACE] text-sm focus:border-[#B45309] outline-none"
+              <input type="text" class="fm-name w-full px-3 py-2 rounded-lg border border-[#E6DACE] text-sm focus:border-[#B45309] outline-none"
                 placeholder="Ex: Alice" value="${escapeHtml(preset.name || '')}">
             </div>
             <div class="sm:col-span-3">
@@ -484,6 +564,9 @@ function openUserModal(existing, actor, onSaved) {
             </div>
           </div>
         `;
+        row.querySelector('.fm-pastoral')?.addEventListener('change', (ev) => {
+          syncPastoralCheckbox(ev.target.value);
+        });
         row.querySelector('.remove-fm-btn').addEventListener('click', () => {
           row.remove();
           refreshFamilyRowLabels();
@@ -493,10 +576,67 @@ function openUserModal(existing, actor, onSaved) {
         refreshIcons();
       }
 
-      initialMembers.forEach((m) => addFamilyMemberRow(m));
+      function applyAccountMode(mode) {
+        accountMode = mode === 'family' ? 'family' : 'individual';
+        bodyEl.querySelectorAll('.usr-mode-btn').forEach((btn) => {
+          const active = btn.dataset.accountMode === accountMode;
+          btn.className = `usr-mode-btn flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold transition ${
+            active ? 'bg-[#3E2723] text-amber-300 shadow-xs' : 'text-[#5D4037] hover:bg-white/70'
+          }`;
+        });
+
+        indivSection.classList.toggle('hidden', accountMode !== 'individual');
+        famSection.classList.toggle('hidden', accountMode !== 'family');
+        singleNameInput.required = accountMode === 'individual';
+
+        if (accessHint) {
+          accessHint.textContent =
+            accountMode === 'family' ? 'Login único compartilhado entre irmãos' : 'Acesso individual ao portal';
+        }
+        if (phoneLabel) {
+          phoneLabel.textContent = accountMode === 'family' ? 'WhatsApp (Responsável)' : 'WhatsApp (opcional)';
+        }
+        if (emailInput && !emailInput.value) {
+          emailInput.placeholder = accountMode === 'family' ? 'familia@paroquia.com' : 'nome@paroquia.com';
+        }
+
+        if (accountMode === 'family') {
+          // Garante pelo menos 2 linhas ao entrar no modo Conta Familiar, preservando dados já digitados no modo Individual
+          const rows = fmList.querySelectorAll('.family-member-row');
+          if (rows.length === 0) {
+            initialMembers.forEach((m) => addFamilyMemberRow(m));
+          }
+          const firstRow = fmList.querySelector('.family-member-row');
+          if (firstRow && !firstRow.querySelector('.fm-name').value.trim() && singleNameInput.value.trim()) {
+            firstRow.querySelector('.fm-name').value = singleNameInput.value.trim();
+            firstRow.querySelector('.fm-birth').value = singleBirthInput.value;
+          }
+          while (fmList.querySelectorAll('.family-member-row').length < 2) {
+            addFamilyMemberRow({ id: '', name: '', birthDate: '', pastoralId: '' });
+          }
+        } else {
+          // Sincroniza o 1º irmão de volta para o campo individual caso tenha sido digitado lá
+          const firstRow = fmList.querySelector('.family-member-row');
+          if (firstRow && !singleNameInput.value.trim() && firstRow.querySelector('.fm-name').value.trim()) {
+            singleNameInput.value = firstRow.querySelector('.fm-name').value.trim();
+            singleBirthInput.value = firstRow.querySelector('.fm-birth').value;
+          }
+        }
+
+        refreshFamilyRowLabels();
+      }
+
+      if (accountMode === 'family') {
+        initialMembers.forEach((m) => addFamilyMemberRow(m));
+      }
+      applyAccountMode(accountMode);
+
+      bodyEl.querySelectorAll('.usr-mode-btn').forEach((btn) => {
+        btn.addEventListener('click', () => applyAccountMode(btn.dataset.accountMode));
+      });
 
       bodyEl.querySelector('#btn-add-family-member').addEventListener('click', () => {
-        addFamilyMemberRow({ id: '', name: '', birthDate: '' });
+        addFamilyMemberRow({ id: '', name: '', birthDate: '', pastoralId: '' });
       });
 
       bodyEl.querySelectorAll('.mem-check').forEach((chk) => {
@@ -510,25 +650,19 @@ function openUserModal(existing, actor, onSaved) {
 
       bodyEl.querySelector('#user-form').addEventListener('submit', (e) => {
         e.preventDefault();
+        if (errorBox) errorBox.classList.add('hidden');
         const fd = new FormData(e.target);
 
-        const familyMembers = [];
-        fmList.querySelectorAll('.family-member-row').forEach((row) => {
-          const name = row.querySelector('.fm-name').value.trim();
-          const birthDate = row.querySelector('.fm-birth').value;
-          const pastoralId = row.querySelector('.fm-pastoral')?.value || '';
-          if (name) {
-            familyMembers.push({
-              id: row.dataset.memberId || undefined,
-              name,
-              birthDate,
-              pastoralId,
-            });
-          }
-        });
-
-        if (familyMembers.length === 0) {
-          showToast('Informe pelo menos um integrante na conta.', 'error');
+        const emailClean = String(fd.get('email') || '').trim().toLowerCase();
+        if (!emailClean) {
+          showFormError('Informe o e-mail de login do usuário.');
+          return;
+        }
+        const duplicateEmail = dataService
+          .getUsers()
+          .find((u) => u.id !== existing?.id && String(u.email || '').trim().toLowerCase() === emailClean);
+        if (duplicateEmail) {
+          showFormError(`Já existe um cadastro com o e-mail ${emailClean} (${duplicateEmail.name}).`);
           return;
         }
 
@@ -543,24 +677,80 @@ function openUserModal(existing, actor, onSaved) {
           }
         });
 
+        let familyMembers = [];
+        if (accountMode === 'individual') {
+          const singleName = singleNameInput.value.trim();
+          const singleBirth = singleBirthInput.value;
+          if (!singleName) {
+            showFormError('Informe o nome do usuário.');
+            singleNameInput.focus();
+            return;
+          }
+          const primaryPid = editedMemberships.length === 1 ? editedMemberships[0].pastoralId : '';
+          familyMembers = [
+            {
+              id: existing ? firstMember.id || existing.id : undefined,
+              name: singleName,
+              birthDate: singleBirth,
+              dataNascimento: singleBirth,
+              pastoralId: primaryPid,
+            },
+          ];
+        } else {
+          fmList.querySelectorAll('.family-member-row').forEach((row) => {
+            const name = row.querySelector('.fm-name').value.trim();
+            const birthDate = row.querySelector('.fm-birth').value;
+            const pastoralId = row.querySelector('.fm-pastoral')?.value || '';
+            if (name) {
+              if (pastoralId) syncPastoralCheckbox(pastoralId);
+              familyMembers.push({
+                id: row.dataset.memberId || undefined,
+                name,
+                birthDate,
+                dataNascimento: birthDate,
+                pastoralId,
+              });
+            }
+          });
+          if (familyMembers.length < 2) {
+            showFormError('Para Conta Familiar, informe pelo menos 2 irmãos (ou selecione "Usuário Individual").');
+            return;
+          }
+        }
+
+        // Recoleta vínculos caso o modo familiar tenha auto-marcado alguma pastoral
+        const finalEditedMemberships = [];
+        bodyEl.querySelectorAll('.mem-check').forEach((chk) => {
+          if (chk.checked) {
+            const sel = bodyEl.querySelector(`.mem-role[data-pid="${chk.dataset.pid}"]`);
+            finalEditedMemberships.push({
+              pastoralId: chk.dataset.pid,
+              role: sel?.value || 'Membro',
+            });
+          }
+        });
+
         const isAdminFlag = generalAdmin ? fd.get('isGeneralAdmin') === 'on' : Boolean(existing?.isGeneralAdmin);
-        const finalMemberships = [...otherPastoralsMemberships, ...editedMemberships];
+        const finalMemberships = [...otherPastoralsMemberships, ...finalEditedMemberships];
 
         if (!isAdminFlag && finalMemberships.length === 0) {
-          showToast('Vincule a conta a pelo menos uma pastoral.', 'error');
+          showFormError('Marque pelo menos uma pastoral em "Vínculos nas Pastorais".');
           return;
         }
 
         const customAccountName = String(fd.get('accountName') || '').trim();
         const passwordVal = String(fd.get('password') || '').trim();
+        const phoneVal = String(fd.get('phone') || '').trim();
 
         dataService.saveUser({
           id: existing?.id,
-          name: familyMembers.length > 1 ? customAccountName : familyMembers[0].name,
-          email: String(fd.get('email')).trim(),
-          phone: String(fd.get('phone')).trim(),
+          name: accountMode === 'family' ? customAccountName : familyMembers[0].name,
+          email: emailClean,
+          phone: phoneVal,
+          whatsapp: phoneVal,
           password: passwordVal || existing?.password || 'pastoral2026',
-          birthDate: familyMembers[0].birthDate,
+          birthDate: familyMembers[0].birthDate || '',
+          dataNascimento: familyMembers[0].birthDate || '',
           status: fd.get('status'),
           isGeneralAdmin: isAdminFlag,
           memberships: finalMemberships,
@@ -568,7 +758,13 @@ function openUserModal(existing, actor, onSaved) {
         });
 
         closeModal();
-        showToast(existing ? 'Cadastro e integrantes atualizados!' : 'Novo cadastro salvo com sucesso!');
+        showToast(
+          existing
+            ? 'Cadastro atualizado com sucesso!'
+            : accountMode === 'family'
+              ? 'Nova Conta Familiar cadastrada com sucesso!'
+              : 'Novo usuário individual cadastrado com sucesso!',
+        );
         onSaved();
       });
     },
