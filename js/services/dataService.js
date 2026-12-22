@@ -606,80 +606,117 @@ export const dataService = {
   },
 
   requestSubstitution(scheduleId, assignmentId, reason) {
-    const sch = this.getScheduleById(scheduleId);
-    if (!sch) return null;
-    const assignments = (sch.assignments || []).map((a) => ({ ...a }));
-    const asg = assignments.find((a) => a.id === assignmentId);
-    if (!asg) return null;
+    const res = this.requestSubstitutionsBatch([{ scheduleId, assignmentId }], reason);
+    return res?.schedules?.[0] || null;
+  },
+
+  /**
+   * Solicita substituição em lote atômico (1 ou mais irmãos na mesma celebração),
+   * agrupando atualizações no mesmo documento de escala sem sobrescrever irmãos.
+   */
+  requestSubstitutionsBatch(items = [], reason = '') {
+    const cleanItems = (items || []).filter((it) => it?.scheduleId && it?.assignmentId);
+    if (cleanItems.length === 0) return null;
 
     const users = this.getUsers();
-    const pastoralId = asg.pastoralId || sch.pastoralId;
-    const pastoral = this.getPastoralById(pastoralId);
-    const role = this.getRoleById(asg.roleId);
-    const requesterName = resolveMemberNameFromList(users, asg.userId, asg.memberId);
-    const dateBR = sch.date.split('-').reverse().join('/');
-    const colleagues = this.getActiveUsersByPastoral(pastoralId).filter((u) => u.id !== asg.userId);
     const nowISO = new Date().toISOString();
     const cleanReason = String(reason || '').trim();
-    const subId = genId('sub');
+    const familyGroupId = cleanItems.length > 1 ? genId('subgrp') : null;
 
-    asg.substitutionRequested = true;
-    asg.substitutionReason = cleanReason;
-    asg.substitutionAccepted = false;
-    asg.substitutionRecordId = subId;
+    const clonedSchedules = new Map();
+    const ops = [];
+    const createdRecords = [];
 
-    const updatedSch = { ...sch, assignments };
-    const subRecord = {
-      id: subId,
-      escalaId: sch.id,
-      assignmentId: asg.id,
-      dataMissa: sch.date,
-      horarioMissa: sch.time,
-      localMissa: sch.location || '',
-      tipoCelebracao: sch.celebrationType || '',
-      pastoralId,
-      pastoralNome: pastoral?.shortName || pastoral?.name || 'Pastoral',
-      funcao: role?.name || 'Função',
-      solicitanteId: asg.userId,
-      solicitanteMemberId: asg.memberId || asg.userId,
-      solicitanteNome: requesterName,
-      motivo: cleanReason,
-      substitutoId: null,
-      substitutoMemberId: null,
-      substitutoNome: null,
-      status: 'aberta',
-      criadoEm: nowISO,
-      concluidoEm: null,
-    };
+    cleanItems.forEach(({ scheduleId, assignmentId }) => {
+      let sch = clonedSchedules.get(scheduleId);
+      if (!sch) {
+        const orig = this.getScheduleById(scheduleId);
+        if (!orig) return;
+        sch = {
+          ...orig,
+          assignments: (orig.assignments || []).map((a) => ({ ...a })),
+        };
+        clonedSchedules.set(scheduleId, sch);
+      }
 
-    const ops = [
-      { type: 'set', collection: COLLECTIONS.SCHEDULES, data: updatedSch },
-      { type: 'set', collection: COLLECTIONS.SUBSTITUTIONS, data: subRecord },
-    ];
+      const asg = sch.assignments.find((a) => a.id === assignmentId);
+      if (!asg || asg.substitutionRequested) return;
 
-    colleagues.forEach((col) => {
-      ops.push({
-        type: 'set',
-        collection: COLLECTIONS.NOTIFICATIONS,
-        data: {
-          id: genId('notif'),
-          type: 'substitution_open',
-          recipientUserId: col.id,
-          senderUserId: asg.userId,
-          scheduleId: sch.id,
-          assignmentId: asg.id,
-          pastoralId,
-          title: `Pedido de Substituição em Aberto (${pastoral?.shortName || 'Pastoral'})`,
-          message: `${requesterName} pediu substituição em ${role?.name || 'Função'} na missa de ${dateBR} às ${sch.time} (${sch.location}).`,
-          createdAt: nowISO,
-          read: false,
-          completed: false,
-        },
+      const pastoralId = asg.pastoralId || sch.pastoralId;
+      const pastoral = this.getPastoralById(pastoralId);
+      const role = this.getRoleById(asg.roleId);
+      const requesterName = resolveMemberNameFromList(users, asg.userId, asg.memberId);
+      const dateBR = sch.date.split('-').reverse().join('/');
+      const colleagues = this.getActiveUsersByPastoral(pastoralId).filter((u) => u.id !== asg.userId);
+      const subId = genId('sub');
+
+      asg.substitutionRequested = true;
+      asg.substitutionReason = cleanReason;
+      asg.substitutionAccepted = false;
+      asg.substitutionRecordId = subId;
+      if (familyGroupId) asg.grupoTrocaFamiliarId = familyGroupId;
+
+      const subRecord = {
+        id: subId,
+        escalaId: sch.id,
+        assignmentId: asg.id,
+        grupoTrocaFamiliarId: familyGroupId,
+        dataMissa: sch.date,
+        horarioMissa: sch.time,
+        localMissa: sch.location || '',
+        tipoCelebracao: sch.celebrationType || '',
+        pastoralId,
+        pastoralNome: pastoral?.shortName || pastoral?.name || 'Pastoral',
+        funcao: role?.name || 'Função',
+        solicitanteId: asg.userId,
+        solicitanteMemberId: asg.memberId || asg.userId,
+        solicitanteNome: requesterName,
+        motivo: cleanReason,
+        substitutoId: null,
+        substitutoMemberId: null,
+        substitutoNome: null,
+        status: 'aberta',
+        criadoEm: nowISO,
+        concluidoEm: null,
+      };
+      createdRecords.push(subRecord);
+      ops.push({ type: 'set', collection: COLLECTIONS.SUBSTITUTIONS, data: subRecord });
+
+      colleagues.forEach((col) => {
+        ops.push({
+          type: 'set',
+          collection: COLLECTIONS.NOTIFICATIONS,
+          data: {
+            id: genId('notif'),
+            type: 'substitution_open',
+            recipientUserId: col.id,
+            senderUserId: asg.userId,
+            scheduleId: sch.id,
+            assignmentId: asg.id,
+            pastoralId,
+            title: `Pedido de Substituição em Aberto (${pastoral?.shortName || 'Pastoral'})`,
+            message: `${requesterName} pediu substituição em ${role?.name || 'Função'} na missa de ${dateBR} às ${sch.time} (${sch.location}).`,
+            createdAt: nowISO,
+            read: false,
+            completed: false,
+          },
+        });
       });
     });
 
+    if (createdRecords.length === 0) return null;
+
+    const updatedSchedules = Array.from(clonedSchedules.values());
+    updatedSchedules.forEach((uSch) => {
+      ops.unshift({ type: 'set', collection: COLLECTIONS.SCHEDULES, data: uSch });
+    });
+
     storageAdapter.runBatch(ops);
-    return updatedSch;
+    return {
+      schedules: updatedSchedules,
+      records: createdRecords,
+      count: createdRecords.length,
+    };
   },
 
   cancelSubstitutionRequest(scheduleId, assignmentId) {
@@ -730,142 +767,199 @@ export const dataService = {
   },
 
   acceptSubstitution(scheduleId, assignmentId, acceptorUserId, acceptorMemberId) {
-    const sch = this.getScheduleById(scheduleId);
-    if (!sch) return null;
-    const assignments = (sch.assignments || []).map((a) => ({ ...a }));
-    const asg = assignments.find((a) => a.id === assignmentId);
-    if (!asg || !asg.substitutionRequested) return null;
+    const batchRes = this.acceptSubstitutionsBatch(
+      [{ scheduleId, assignmentId, acceptorMemberId }],
+      acceptorUserId,
+    );
+    if (!batchRes || batchRes.accepted.length === 0) return null;
+    const first = batchRes.accepted[0];
+    return {
+      schedule: batchRes.schedules[0],
+      prevMemberName: first.prevMemberName,
+      newMemberName: first.newMemberName,
+      substitutionRecord: first.substitutionRecord,
+    };
+  },
+
+  /**
+   * Aceita uma ou mais substituições em lote atômico (ex: Conta Familiar assumindo
+   * os 2 irmãos de uma vez na mesma missa), atualizando cada documento de escala uma única vez.
+   */
+  acceptSubstitutionsBatch(items = [], acceptorUserId) {
+    const cleanItems = (items || []).filter((it) => it?.scheduleId && it?.assignmentId);
+    if (cleanItems.length === 0 || !acceptorUserId) return null;
 
     const users = this.getUsers();
-    const prevUserId = asg.userId;
-    const prevMemberId = asg.memberId || asg.userId;
-    const prevMemberName = resolveMemberNameFromList(users, asg.userId, asg.memberId);
-    const prevReason = asg.substitutionReason || '';
-    const prevRecordId = asg.substitutionRecordId || null;
-    const newMemberId = acceptorMemberId || acceptorUserId;
-    const newMemberName = resolveMemberNameFromList(users, acceptorUserId, newMemberId);
-    const pastoralId = asg.pastoralId || sch.pastoralId;
-    const pastoral = this.getPastoralById(pastoralId);
-    const role = this.getRoleById(asg.roleId);
-    const dateBR = sch.date.split('-').reverse().join('/');
+    const allSubs = this.getSubstitutions();
+    const allNotifs = this.getNotifications();
     const nowISO = new Date().toISOString();
 
-    const openRecord = this.getSubstitutions().find(
-      (s) =>
-        (prevRecordId && s.id === prevRecordId) ||
-        (s.escalaId === sch.id && s.assignmentId === asg.id && s.status === 'aberta'),
-    );
+    const clonedSchedules = new Map();
+    const closedNotifIds = new Set();
+    const ops = [];
+    const accepted = [];
 
-    asg.userId = acceptorUserId;
-    asg.memberId = newMemberId;
-    asg.substitutionRequested = false;
-    asg.substitutionReason = '';
-    asg.substitutionAccepted = true;
-    asg.substitutedFromName = prevMemberName;
-    asg.substituidoDe = {
-      userId: prevUserId,
-      memberId: prevMemberId,
-      nome: prevMemberName,
-    };
-    asg.substitutionRecordId = null;
-    asg.substitutedAt = nowISO;
-
-    const updatedSch = { ...sch, assignments };
-    const concludedRecord = openRecord
-      ? {
-          ...openRecord,
-          substitutoId: acceptorUserId,
-          substitutoMemberId: newMemberId,
-          substitutoNome: newMemberName,
-          status: 'concluida',
-          concluidoEm: nowISO,
-        }
-      : {
-          id: genId('sub'),
-          escalaId: sch.id,
-          assignmentId: asg.id,
-          dataMissa: sch.date,
-          horarioMissa: sch.time,
-          localMissa: sch.location || '',
-          tipoCelebracao: sch.celebrationType || '',
-          pastoralId,
-          pastoralNome: pastoral?.shortName || pastoral?.name || 'Pastoral',
-          funcao: role?.name || 'Função',
-          solicitanteId: prevUserId,
-          solicitanteMemberId: prevMemberId,
-          solicitanteNome: prevMemberName,
-          motivo: prevReason,
-          substitutoId: acceptorUserId,
-          substitutoMemberId: newMemberId,
-          substitutoNome: newMemberName,
-          status: 'concluida',
-          criadoEm: nowISO,
-          concluidoEm: nowISO,
+    cleanItems.forEach(({ scheduleId, assignmentId, acceptorMemberId }) => {
+      let sch = clonedSchedules.get(scheduleId);
+      if (!sch) {
+        const orig = this.getScheduleById(scheduleId);
+        if (!orig) return;
+        sch = {
+          ...orig,
+          assignments: (orig.assignments || []).map((a) => ({ ...a })),
         };
-
-    const ops = [
-      { type: 'set', collection: COLLECTIONS.SCHEDULES, data: updatedSch },
-      { type: 'set', collection: COLLECTIONS.SUBSTITUTIONS, data: concludedRecord },
-    ];
-
-    this.getNotifications().forEach((n) => {
-      if (n.type === 'substitution_open' && n.assignmentId === assignmentId && !n.completed) {
-        ops.push({
-          type: 'set',
-          collection: COLLECTIONS.NOTIFICATIONS,
-          data: { ...n, completed: true, read: true },
-        });
+        clonedSchedules.set(scheduleId, sch);
       }
-    });
 
-    ops.push({
-      type: 'set',
-      collection: COLLECTIONS.NOTIFICATIONS,
-      data: {
-        id: genId('notif'),
-        type: 'substitution_confirmed',
-        recipientUserId: prevUserId,
-        senderUserId: acceptorUserId,
-        scheduleId: sch.id,
-        assignmentId: asg.id,
-        pastoralId,
-        title: `Substituição Confirmada (${pastoral?.shortName || 'Pastoral'})`,
-        message: `${newMemberName} assumiu sua função de ${role?.name || 'Função'} na missa de ${dateBR} às ${sch.time} (${sch.location}).`,
-        createdAt: nowISO,
-        read: false,
-        completed: false,
-      },
-    });
+      const asg = sch.assignments.find((a) => a.id === assignmentId);
+      if (!asg || !asg.substitutionRequested) return;
 
-    const coords = this.getActiveUsersByPastoral(pastoralId).filter(
-      (u) =>
-        u.id !== prevUserId &&
-        u.id !== acceptorUserId &&
-        (u.memberships || []).some((m) => m.pastoralId === pastoralId && m.role === 'Coordenador'),
-    );
-    coords.forEach((c) => {
+      const prevUserId = asg.userId;
+      const prevMemberId = asg.memberId || asg.userId;
+      const prevMemberName = resolveMemberNameFromList(users, asg.userId, asg.memberId);
+      const prevReason = asg.substitutionReason || '';
+      const prevRecordId = asg.substitutionRecordId || null;
+      const newMemberId = acceptorMemberId || acceptorUserId;
+      const newMemberName = resolveMemberNameFromList(users, acceptorUserId, newMemberId);
+      const pastoralId = asg.pastoralId || sch.pastoralId;
+      const pastoral = this.getPastoralById(pastoralId);
+      const role = this.getRoleById(asg.roleId);
+      const dateBR = sch.date.split('-').reverse().join('/');
+
+      const openRecord = allSubs.find(
+        (s) =>
+          (prevRecordId && s.id === prevRecordId) ||
+          (s.escalaId === sch.id && s.assignmentId === asg.id && s.status === 'aberta'),
+      );
+
+      asg.userId = acceptorUserId;
+      asg.memberId = newMemberId;
+      asg.substitutionRequested = false;
+      asg.substitutionReason = '';
+      asg.substitutionAccepted = true;
+      asg.substitutedFromName = prevMemberName;
+      asg.substituidoDe = {
+        userId: prevUserId,
+        memberId: prevMemberId,
+        nome: prevMemberName,
+      };
+      asg.substitutionRecordId = null;
+      asg.substitutedAt = nowISO;
+
+      const concludedRecord = openRecord
+        ? {
+            ...openRecord,
+            substitutoId: acceptorUserId,
+            substitutoMemberId: newMemberId,
+            substitutoNome: newMemberName,
+            status: 'concluida',
+            concluidoEm: nowISO,
+          }
+        : {
+            id: genId('sub'),
+            escalaId: sch.id,
+            assignmentId: asg.id,
+            dataMissa: sch.date,
+            horarioMissa: sch.time,
+            localMissa: sch.location || '',
+            tipoCelebracao: sch.celebrationType || '',
+            pastoralId,
+            pastoralNome: pastoral?.shortName || pastoral?.name || 'Pastoral',
+            funcao: role?.name || 'Função',
+            solicitanteId: prevUserId,
+            solicitanteMemberId: prevMemberId,
+            solicitanteNome: prevMemberName,
+            motivo: prevReason,
+            substitutoId: acceptorUserId,
+            substitutoMemberId: newMemberId,
+            substitutoNome: newMemberName,
+            status: 'concluida',
+            criadoEm: nowISO,
+            concluidoEm: nowISO,
+          };
+
+      ops.push({ type: 'set', collection: COLLECTIONS.SUBSTITUTIONS, data: concludedRecord });
+
+      allNotifs.forEach((n) => {
+        if (n.type === 'substitution_open' && n.assignmentId === assignmentId && !n.completed && !closedNotifIds.has(n.id)) {
+          closedNotifIds.add(n.id);
+          ops.push({
+            type: 'set',
+            collection: COLLECTIONS.NOTIFICATIONS,
+            data: { ...n, completed: true, read: true },
+          });
+        }
+      });
+
       ops.push({
         type: 'set',
         collection: COLLECTIONS.NOTIFICATIONS,
         data: {
           id: genId('notif'),
           type: 'substitution_confirmed',
-          recipientUserId: c.id,
+          recipientUserId: prevUserId,
           senderUserId: acceptorUserId,
           scheduleId: sch.id,
           assignmentId: asg.id,
           pastoralId,
-          title: `Substituição Confirmada — ${pastoral?.shortName || 'Pastoral'}`,
-          message: `${newMemberName} assumiu ${role?.name || 'Função'} no lugar de ${prevMemberName} na missa de ${dateBR} às ${sch.time}.`,
+          title: `Substituição Confirmada (${pastoral?.shortName || 'Pastoral'})`,
+          message: `${newMemberName} assumiu sua função de ${role?.name || 'Função'} na missa de ${dateBR} às ${sch.time} (${sch.location}).`,
           createdAt: nowISO,
           read: false,
           completed: false,
         },
       });
+
+      const coords = this.getActiveUsersByPastoral(pastoralId).filter(
+        (u) =>
+          u.id !== prevUserId &&
+          u.id !== acceptorUserId &&
+          (u.memberships || []).some((m) => m.pastoralId === pastoralId && m.role === 'Coordenador'),
+      );
+      coords.forEach((c) => {
+        ops.push({
+          type: 'set',
+          collection: COLLECTIONS.NOTIFICATIONS,
+          data: {
+            id: genId('notif'),
+            type: 'substitution_confirmed',
+            recipientUserId: c.id,
+            senderUserId: acceptorUserId,
+            scheduleId: sch.id,
+            assignmentId: asg.id,
+            pastoralId,
+            title: `Substituição Confirmada — ${pastoral?.shortName || 'Pastoral'}`,
+            message: `${newMemberName} assumiu ${role?.name || 'Função'} no lugar de ${prevMemberName} na missa de ${dateBR} às ${sch.time}.`,
+            createdAt: nowISO,
+            read: false,
+            completed: false,
+          },
+        });
+      });
+
+      accepted.push({
+        scheduleId: sch.id,
+        assignmentId: asg.id,
+        prevMemberName,
+        newMemberName,
+        roleName: role?.name || 'Função',
+        substitutionRecord: concludedRecord,
+      });
+    });
+
+    if (accepted.length === 0) return null;
+
+    const updatedSchedules = Array.from(clonedSchedules.values());
+    updatedSchedules.forEach((uSch) => {
+      ops.unshift({ type: 'set', collection: COLLECTIONS.SCHEDULES, data: uSch });
     });
 
     storageAdapter.runBatch(ops);
-    return { schedule: updatedSch, prevMemberName, newMemberName, substitutionRecord: concludedRecord };
+    return {
+      schedules: updatedSchedules,
+      accepted,
+      count: accepted.length,
+    };
   },
 
   reassignScheduleMember(scheduleId, assignmentId, newUserId, newMemberId) {

@@ -11,6 +11,7 @@ import {
   buildUserTimeSlotIndex,
   closeModal,
   escapeHtml,
+  findSiblingAssignmentsInSameCelebration,
   formatDateBR,
   formatWeekdayBR,
   getAccountMembers,
@@ -465,12 +466,38 @@ export function renderMyDates(container, { user, setHeaderContext, openLiturgyFo
 }
 
 function openQuickSubModal(scheduleId, assignmentId, onDone) {
+  const schedules = dataService.getSchedules();
+  const pastorals = dataService.getPastorals();
+  const roles = dataService.getRoles();
+  const users = dataService.getUsers();
+  const pastoralMap = Object.fromEntries(pastorals.map((p) => [p.id, p]));
+  const roleMap = Object.fromEntries(roles.map((r) => [r.id, r]));
+  const userMap = Object.fromEntries(users.map((u) => [u.id, u]));
+
   const sch = dataService.getScheduleById(scheduleId);
   const asg = sch?.assignments?.find((a) => a.id === assignmentId);
-  const pastoral = asg ? dataService.getPastoralById(asg.pastoralId || sch.pastoralId) : null;
-  const role = asg ? dataService.getRoleById(asg.roleId) : null;
-  const userMap = Object.fromEntries(dataService.getUsers().map((u) => [u.id, u]));
+  const pastoral = asg ? pastoralMap[asg.pastoralId || sch.pastoralId] : null;
+  const role = asg ? roleMap[asg.roleId] : null;
   const memberName = asg ? resolveAssignedMemberName(userMap, asg.userId, asg.memberId) : '';
+  const account = asg ? userMap[asg.userId] : null;
+  const isFamAcc = isFamilyAccount(account);
+
+  const { companions } = isFamAcc
+    ? findSiblingAssignmentsInSameCelebration(schedules, scheduleId, assignmentId)
+    : { companions: [] };
+  const allFamilyItemsHere = [
+    ...(sch && asg ? [{ schedule: sch, assignment: asg }] : []),
+    ...companions,
+  ];
+  const hasSiblingCombo = isFamAcc && companions.length > 0;
+  const comboDescription = allFamilyItemsHere
+    .map(({ schedule: s, assignment: a }) => {
+      const mName = resolveAssignedMemberName(userMap, a.userId, a.memberId);
+      const pName = pastoralMap[a.pastoralId || s.pastoralId]?.shortName || 'Pastoral';
+      const rName = roleMap[a.roleId]?.name || 'Função';
+      return `${mName} (${pName} • ${rName})`;
+    })
+    .join(' + ');
 
   openModal({
     title: 'Solicitar Substituição',
@@ -492,8 +519,37 @@ function openQuickSubModal(scheduleId, assignmentId, onDone) {
         `
             : ''
         }
+
+        ${
+          hasSiblingCombo
+            ? `
+          <div class="rounded-2xl bg-amber-50/80 border border-amber-300 p-3.5 space-y-2">
+            <p class="text-xs font-extrabold uppercase tracking-wider text-[#78350F] flex items-center gap-1.5">
+              <i data-lucide="users" class="w-4 h-4 text-[#B45309]"></i>
+              Conta Familiar — Escolha quem precisa de troca:
+            </p>
+            <div class="space-y-2">
+              <label class="flex items-start gap-2.5 p-2.5 rounded-xl bg-white border border-[#E6DACE] cursor-pointer hover:border-[#B45309] transition">
+                <input type="radio" name="subScope" value="single" checked class="mt-0.5 text-[#B45309]">
+                <span class="text-xs text-[#3E2723]">
+                  <strong>Apenas ${escapeHtml(memberName)}</strong> (${escapeHtml(pastoral?.shortName || 'Pastoral')} • ${escapeHtml(role?.name || 'Função')})
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5 p-2.5 rounded-xl bg-white border-2 border-amber-400/90 cursor-pointer hover:bg-amber-50/50 transition">
+                <input type="radio" name="subScope" value="both" class="mt-0.5 text-[#B45309]">
+                <span class="text-xs text-[#3E2723]">
+                  <strong class="text-[#B45309]">👨‍👩‍👧‍👦 Trocar os ${allFamilyItemsHere.length} irmãos de uma vez</strong><br>
+                  <span class="text-[11px] text-[#6D4C41]">${escapeHtml(comboDescription)}</span>
+                </span>
+              </label>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
         <p class="text-sm text-[#5D4037]">
-          Informe o motivo da indisponibilidade. Todos os colegas e coordenadores da pastoral <strong>${escapeHtml(pastoral?.shortName || 'vinculada')}</strong> serão notificados para que alguém possa assumir esta função.
+          Informe o motivo da indisponibilidade. Todos os colegas e coordenadores da pastoral serão notificados para que alguém possa assumir a escala.
         </p>
         <div>
           <label class="block text-xs font-bold uppercase tracking-wider text-[#5D4037] mb-1.5">Motivo da Substituição *</label>
@@ -502,18 +558,42 @@ function openQuickSubModal(scheduleId, assignmentId, onDone) {
         </div>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" id="cancel-md-sub" class="px-4 py-2 rounded-xl border border-[#E6DACE] text-sm font-semibold text-[#5D4037] hover:bg-[#FAF6F0]">Cancelar</button>
-          <button type="submit" class="px-4 py-2 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-semibold transition">Confirmar Solicitação</button>
+          <button type="submit" id="confirm-md-sub-btn" class="px-4 py-2 rounded-xl bg-[#B45309] hover:bg-[#92400E] text-white text-sm font-semibold transition">Confirmar Solicitação</button>
         </div>
       </form>
     `,
     onMount(bodyEl) {
+      const confirmBtn = bodyEl.querySelector('#confirm-md-sub-btn');
+      bodyEl.querySelectorAll('input[name="subScope"]').forEach((rad) => {
+        rad.addEventListener('change', () => {
+          const isBoth = bodyEl.querySelector('input[name="subScope"]:checked')?.value === 'both';
+          if (confirmBtn) {
+            confirmBtn.textContent = isBoth
+              ? `Solicitar Troca dos ${allFamilyItemsHere.length} Irmãos`
+              : 'Confirmar Solicitação';
+          }
+        });
+      });
+
       bodyEl.querySelector('#cancel-md-sub').addEventListener('click', closeModal);
       bodyEl.querySelector('#md-sub-form').addEventListener('submit', (e) => {
         e.preventDefault();
-        const reason = String(new FormData(e.target).get('reason'));
-        dataService.requestSubstitution(scheduleId, assignmentId, reason);
-        closeModal();
-        showToast('Substituição solicitada! Colegas e coordenação da pastoral foram notificados.');
+        const fd = new FormData(e.target);
+        const reason = String(fd.get('reason') || '');
+        const scope = hasSiblingCombo ? String(fd.get('subScope') || 'single') : 'single';
+        if (scope === 'both' && hasSiblingCombo) {
+          const items = allFamilyItemsHere.map(({ schedule: s, assignment: a }) => ({
+            scheduleId: s.id,
+            assignmentId: a.id,
+          }));
+          dataService.requestSubstitutionsBatch(items, reason);
+          closeModal();
+          showToast(`✅ Troca solicitada para os ${items.length} irmãos de uma vez! Colegas e coordenação foram notificados.`);
+        } else {
+          dataService.requestSubstitution(scheduleId, assignmentId, reason);
+          closeModal();
+          showToast('Substituição solicitada! Colegas e coordenação da pastoral foram notificados.');
+        }
         onDone();
       });
     },

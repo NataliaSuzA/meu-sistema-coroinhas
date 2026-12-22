@@ -222,6 +222,133 @@ export function getOpenSubstitutionsForUser(user, schedules, pastorals) {
   );
 }
 
+/**
+ * Encontra todas as atribuições da MESMA Conta Familiar na mesma celebração (data + horário + local)
+ * que ainda não possuem pedido de substituição aberto, permitindo solicitar troca dos irmãos juntos.
+ */
+export function findSiblingAssignmentsInSameCelebration(schedules, scheduleId, assignmentId) {
+  const primarySch = (schedules || []).find((s) => s.id === scheduleId);
+  const primaryAsg = primarySch?.assignments?.find((a) => a.id === assignmentId);
+  if (!primarySch || !primaryAsg) return { primary: null, companions: [] };
+
+  const normLoc = (v) => String(v || '').trim().toLowerCase();
+  const targetLoc = normLoc(primarySch.location);
+  const companions = [];
+
+  (schedules || []).forEach((s) => {
+    if (s.date !== primarySch.date || s.time !== primarySch.time) return;
+    if (normLoc(s.location) !== targetLoc) return;
+    (s.assignments || []).forEach((a) => {
+      if (a.id === primaryAsg.id && s.id === primarySch.id) return;
+      if (a.userId !== primaryAsg.userId) return;
+      if (a.substitutionRequested) return;
+      companions.push({ schedule: s, assignment: a });
+    });
+  });
+
+  return {
+    primary: { schedule: primarySch, assignment: primaryAsg },
+    companions,
+  };
+}
+
+/**
+ * Para uma Conta Familiar que vai ASSUMIR uma substituição, encontra se existem 2+ pedidos de troca
+ * abertos na mesma celebração (priorizando irmãos da mesma família solicitante) que os irmãos da
+ * conta aceitante podem cobrir de uma vez, já sugerindo o pareamento inteligente por pastoral.
+ */
+export function findSiblingOpenSubstitutionsToAccept(schedules, scheduleId, assignmentId, acceptingUser) {
+  const primarySch = (schedules || []).find((s) => s.id === scheduleId);
+  const primaryAsg = primarySch?.assignments?.find((a) => a.id === assignmentId);
+  if (!primarySch || !primaryAsg || !acceptingUser) {
+    return { primarySlot: null, comboSlots: [], acceptingMembers: [] };
+  }
+
+  const acceptingMembers = getAccountMembers(acceptingUser);
+  const normLoc = (v) => String(v || '').trim().toLowerCase();
+  const targetLoc = normLoc(primarySch.location);
+
+  // Coleta atribuições já ocupadas pela conta aceitante na mesma celebração (chave composta memberId::pastoralId)
+  const alreadyAssignedKeys = new Set();
+  const openSlots = [];
+
+  (schedules || []).forEach((s) => {
+    if (s.date !== primarySch.date || s.time !== primarySch.time) return;
+    if (normLoc(s.location) !== targetLoc) return;
+    (s.assignments || []).forEach((a) => {
+      const pid = a.pastoralId || s.pastoralId;
+      if (a.userId === acceptingUser.id) {
+        alreadyAssignedKeys.add(`${a.memberId || a.userId}::${pid}`);
+        return;
+      }
+      if (!a.substitutionRequested) return;
+      const isPrimary = s.id === primarySch.id && a.id === primaryAsg.id;
+      const sameRequesterFamily = a.userId === primaryAsg.userId;
+      const eligibleMembers = acceptingMembers.filter(
+        (m) => doesMemberBelongToPastoral(acceptingUser, m, pid) && !alreadyAssignedKeys.has(`${m.id}::${pid}`),
+      );
+      openSlots.push({
+        schedule: s,
+        assignment: a,
+        pastoralId: pid,
+        isPrimary,
+        sameRequesterFamily,
+        eligibleMembers,
+      });
+    });
+  });
+
+  // Ordena: slot clicado primeiro, depois irmãos da mesma família solicitante, depois demais vagas abertas na missa
+  openSlots.sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    if (a.sameRequesterFamily !== b.sameRequesterFamily) return a.sameRequesterFamily ? -1 : 1;
+    return a.eligibleMembers.length - b.eligibleMembers.length;
+  });
+
+  const primarySlot = openSlots.find((s) => s.isPrimary) || null;
+  if (!primarySlot || acceptingMembers.length < 2) {
+    return { primarySlot, comboSlots: [], acceptingMembers };
+  }
+
+  // Pareamento guloso: garante que cada irmão da família aceitante cubra um slot compatível sem repetir irmão na mesma pastoral
+  // Para melhor pareamento em famílias inter-pastorais (ex: Alice Coroinhas + Marina Acólitos), prioriza slots com menos candidatos
+  const candidatePool = openSlots.filter((s) => s.eligibleMembers.length > 0);
+  if (candidatePool.length < 2) {
+    return { primarySlot, comboSlots: [], acceptingMembers };
+  }
+
+  // Preferir primeiro o conjunto da mesma família solicitante se tiver >= 2 vagas elegíveis
+  const sameFamilyEligible = candidatePool.filter((s) => s.sameRequesterFamily);
+  const workingPool = sameFamilyEligible.length >= 2 ? sameFamilyEligible : candidatePool;
+
+  const sortedForMatch = workingPool.slice().sort((a, b) => {
+    if (a.eligibleMembers.length !== b.eligibleMembers.length) {
+      return a.eligibleMembers.length - b.eligibleMembers.length;
+    }
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    return 0;
+  });
+
+  const usedMemberIds = new Set();
+  const matched = [];
+  for (const slot of sortedForMatch) {
+    const pick = slot.eligibleMembers.find((m) => !usedMemberIds.has(m.id));
+    if (!pick) continue;
+    usedMemberIds.add(pick.id);
+    matched.push({ ...slot, suggestedMemberId: pick.id });
+    if (matched.length >= acceptingMembers.length) break;
+  }
+
+  // Garante que o slot clicado esteja incluído e listado primeiro
+  const hasPrimary = matched.some((m) => m.isPrimary);
+  const comboSlots =
+    matched.length >= 2 && hasPrimary
+      ? matched.sort((a, b) => (a.isPrimary ? -1 : b.isPrimary ? 1 : 0))
+      : [];
+
+  return { primarySlot, comboSlots, acceptingMembers };
+}
+
 export function getCoordinatedPastoralIds(user, allPastorals = []) {
   if (!user) return [];
   if (isGeneralAdmin(user)) return allPastorals.map((p) => p.id);
